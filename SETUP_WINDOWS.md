@@ -1,4 +1,4 @@
-﻿# Перенос проекта на этот ПК — окружение, сборка, эмулятор
+# Перенос проекта на этот ПК — окружение, сборка, эмулятор
 
 Дата настройки: 26.11.2026. Хост: Windows 11 Pro (build 26200), AMD Ryzen 5 2600X, 48 ГБ RAM,
 MSI MS-7A38 (B450). Пользователь `DESKTOP-DFO6B5G\user` — **без прав администратора**.
@@ -23,6 +23,8 @@ MSI MS-7A38 (B450). Пользователь `DESKTOP-DFO6B5G\user` — **без
 | ├─ system-images;android-35;google_apis;x86_64 | rev 9 | `C:\Android\sdk\system-images\android-35\google_apis\x86_64` |
 | └─ extras;google;Android_Emulator_Hypervisor_Driver (AEHD) | — | `C:\Android\sdk\extras\google\Android_Emulator_Hypervisor_Driver` |
 | Gradle | 8.9 | `C:\Android\gradle-8.9` (+ wrapper 8.9 в проекте) |
+| Git | 2.55.0 (Credential Manager 2.9.1) | `C:\Program Files\Git` |
+| GitHub CLI | 2.106.0 | `C:\Program Files\GitHub CLI` |
 | AVD | `SaleMaker_API35` (Pixel 6, API 35, x86_64) | `%USERPROFILE%\.android\avd\SaleMaker_API35.avd` |
 
 Все лицензии SDK приняты (`sdkmanager --licenses`).
@@ -170,3 +172,30 @@ adb install -r .\SaleMakerAPK-1.21.0.apk
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | APK подписан другим ключом — ставить с `adb install -r -d` или удалить старое приложение |
 | Эмулятор не стартует | см. раздел 5 — включить SVM/VT-x в BIOS |
 | Сборка «падает» по памяти | в `gradle.properties` уже `-Xmx3072m`; можно поднять до `-Xmx4096m` |
+
+## 9. Git и GitHub
+
+Проект версионируется в закрытом репозитории <https://github.com/KovtunDV/SaleMaker_Android>
+(ветка `main`, владелец `KovtunDV`). Установлены Git 2.55.0 и GitHub CLI 2.106.0.
+
+- Токен доступа лежит в **Windows Credential Manager** (`git config --global credential.helper manager`),
+  поэтому `git push` работает без запроса пароля. Проверить/удалить: «Панель управления →
+  Диспетчер учётных данных → Учётные данные Windows → `git:https://github.com`».
+- Коммит после каждого изменения:
+
+  ```powershell
+  cd C:\Users\user\work\DSH\Android_SaleMaker
+  .\commit.ps1 "Что изменено"
+  ```
+
+  Скрипт делает `git add -A`, коммит и `git push origin main`; при отсутствии изменений молчит.
+  `-Body "подробности"` добавляет описание, `-NoPush` создаёт только локальный коммит.
+  Если скрипт не запускается в новом окне — выполните его через
+  `powershell -NoProfile -ExecutionPolicy Bypass -File .\commit.ps1 "…"`.
+- В репозиторий **не попадают** `keystore/` (ключ подписи), `local.properties`, `build/`,
+  `.gradle/` и `*.apk` — это задано в `.gitignore`.
+- Клонирование на другой ПК: `git clone https://github.com/KovtunDV/SaleMaker_Android.git`,
+  затем скопировать туда `keystore/release.jks` и `local.properties` вручную (их в репозитории нет,
+  без них `build_and_sign.ps1` не подпишет APK, а Gradle не найдёт SDK).
+- GitHub CLI уже авторизован (`gh auth status` → аккаунт `KovtunDV`): пригодится для работы с issues
+  и просмотра состояния репозитория (`gh repo view KovtunDV/SaleMaker_Android`).

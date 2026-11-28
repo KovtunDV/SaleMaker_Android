@@ -247,34 +247,65 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         query: String,
         bySerial: Boolean,
         exactOnly: Boolean = false,
+    ): List<RefRow> = findReferenceMulti(kit, query, listOf(if (bySerial) "serial" else "pp"), exactOnly)
+
+    /**
+     * Поиск по нескольким столбцам справочника в порядке настройки (до 3 столбцов).
+     *
+     * Сначала перебираются точные совпадения по каждому включённому столбцу, и только если
+     * их нет и режим «мягкий» — по вхождению части значения. Порядок столбцов сохраняется
+     * в результатах: выше те, что найдены по столбцу с большим приоритетом.
+     *
+     * @param fields ключи полей [RefRow]: serial, pp, type, name, inv, cost, date, place, os, act
+     */
+    fun findReferenceMulti(
+        kit: String,
+        query: String,
+        fields: List<String>,
+        exactOnly: Boolean = false,
     ): List<RefRow> {
         val norm = query.trim().uppercase()
         if (norm.isEmpty()) return emptyList()
-        val column = if (bySerial) "serial_norm" else "pp_norm"
+        val columns = fields.mapNotNull { searchColumnOf(it) }.distinct()
+        if (columns.isEmpty()) return emptyList()
         val out = ArrayList<RefRow>()
-        val sqls = if (exactOnly) {
-            listOf("SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref WHERE kit = ? AND $column = ? LIMIT 50")
-        } else {
-            listOf(
-                "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref WHERE kit = ? AND $column = ? LIMIT 50",
-                "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref WHERE kit = ? AND $column LIKE ? LIMIT 50"
-            )
+        columns.forEach { column -> out += refRows(kit, "${searchExpr(column)} = ?", norm) }
+        if (out.isEmpty() && !exactOnly) {
+            columns.forEach { column -> out += refRows(kit, "${searchExpr(column)} LIKE ?", "%$norm%") }
         }
-        for (sql in sqls) {
-            readableDatabase.rawQuery(sql, arrayOf(kit, if (sql.contains("LIKE")) "%$norm%" else norm)).use { c ->
-                while (c.moveToNext()) {
-                    out.add(
-                        RefRow(
-                            pp = c.getString(0) ?: "", serial = c.getString(1) ?: "",
-                            type = c.getString(2) ?: "", name = c.getString(3) ?: "",
-                            inv = c.getString(4) ?: "", cost = c.getString(5) ?: "",
-                            date = c.getString(6) ?: "", place = c.getString(7) ?: "",
-                            os = c.getString(8) ?: "", act = c.getString(9) ?: "",
-                        )
+        return out.distinctBy { it.pp + "|" + it.serial }
+    }
+
+    private fun searchColumnOf(field: String): String? = when (field) {
+        "serial", "pp", "type", "name", "inv", "cost", "date", "place", "os", "act" -> field
+        else -> null
+    }
+
+    /** Для serial/pp есть нормализованные колонки с индексом, остальные сравниваем в верхнем регистре. */
+    private fun searchExpr(column: String): String = when (column) {
+        "serial" -> "serial_norm"
+        "pp" -> "pp_norm"
+        else -> "UPPER($column)"
+    }
+
+    private fun refRows(kit: String, where: String, arg: String): List<RefRow> {
+        val out = ArrayList<RefRow>()
+        readableDatabase.rawQuery(
+            "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref " +
+                "WHERE kit = ? AND $where LIMIT 50",
+            arrayOf(kit, arg)
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    RefRow(
+                        pp = c.getString(0) ?: "", serial = c.getString(1) ?: "",
+                        type = c.getString(2) ?: "", name = c.getString(3) ?: "",
+                        inv = c.getString(4) ?: "", cost = c.getString(5) ?: "",
+                        date = c.getString(6) ?: "", place = c.getString(7) ?: "",
+                        os = c.getString(8) ?: "", act = c.getString(9) ?: "",
                     )
-                }
+                )
             }
-            if (out.isNotEmpty()) break
         }
         return out
     }

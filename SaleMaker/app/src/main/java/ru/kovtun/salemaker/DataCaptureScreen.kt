@@ -392,6 +392,8 @@ fun DataCaptureScreen(
         var searchDone by remember(cell.rowIndex, col) { mutableStateOf(false) }
         var found by remember(cell.rowIndex, col) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
         var searchMode by remember(cell.rowIndex, col) { mutableStateOf(Util.searchMode(context)) }
+        // столбцы поиска — те же, что в настройках приложения и на остальных экранах
+        var activeCols by remember(cell.rowIndex, col) { mutableStateOf(Util.activeSearchColumns(context)) }
 
         fun preview(value: String): List<Pair<String, String>> {
             val v = value.trim()
@@ -400,7 +402,7 @@ fun DataCaptureScreen(
                 return boundAutos.map { a -> RefFields.label(a.field) to resolver.value(a, v) }
             }
             val row = runCatching {
-                store.findReference(kit.id, v, true, exactOnly = searchMode == Util.SEARCH_HARD)
+                store.findReferenceMulti(kit.id, v, activeCols, exactOnly = searchMode == Util.SEARCH_HARD)
             }.getOrDefault(emptyList()).firstOrNull() ?: return emptyList()
             return listOf(
                 "Серийный номер" to row.serial,
@@ -414,6 +416,18 @@ fun DataCaptureScreen(
             title = { Text("Строка ${cell.display} · столбец ${col + 1}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // столбцы поиска и режим «жёсткий» — над строкой значения
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SearchColumnsRow(
+                            active = activeCols,
+                            modifier = Modifier.weight(1f),
+                            onToggle = { key -> activeCols = Util.toggleSearchColumn(context, key) }
+                        )
+                        SearchModeCheckbox(searchMode, onMode = { mode ->
+                            searchMode = mode
+                            Util.setSearchMode(context, mode)
+                        })
+                    }
                     OutlinedTextField(
                         value = editText,
                         onValueChange = {
@@ -466,13 +480,6 @@ fun DataCaptureScreen(
                             fontSize = 10.sp, color = MUTED
                         )
                     }
-                    SearchModeRow(
-                        mode = searchMode,
-                        onMode = { mode ->
-                            searchMode = mode
-                            Util.setSearchMode(context, mode)
-                        }
-                    )
                 }
             },
             confirmButton = {

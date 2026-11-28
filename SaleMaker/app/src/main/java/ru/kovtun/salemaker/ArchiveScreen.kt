@@ -336,6 +336,8 @@ private fun AppOptionsTab(store: Store) {
     val context = LocalContext.current
     var values by remember { mutableStateOf(Util.settings(context)) }
     var saved by remember { mutableStateOf(false) }
+    var searchCols by remember { mutableStateOf(Util.searchColumns(context)) }
+    var slotMenu by remember { mutableStateOf<Int?>(null) }
 
     fun put(key: String, value: String) {
         // без apply: вызов put внутри apply разрешался в эту же функцию — была бесконечная рекурсия
@@ -345,6 +347,23 @@ private fun AppOptionsTab(store: Store) {
         // сразу пишем в настройки: выбранный режим не потеряется при переходе между вкладками
         Util.saveSetting(context, key, value)
         saved = false
+    }
+
+    /** Столбец поиска в позиции index: null — убрать, иначе вставить/переставить. */
+    fun setSlot(index: Int, key: String?) {
+        val list = searchCols.toMutableList()
+        if (key == null) {
+            if (index < list.size) list.removeAt(index)
+        } else {
+            list.remove(key)
+            list.add(index.coerceIn(0, list.size), key)
+        }
+        if (list.isEmpty()) return
+        searchCols = list
+        // сразу в настройки: поиск на всех экранах использует новый набор и порядок
+        Util.setSearchColumns(context, list)
+        values = Util.settings(context)
+        slotMenu = null
     }
 
     val dirPicker = rememberLauncherForActivityResult(
@@ -427,6 +446,43 @@ private fun AppOptionsTab(store: Store) {
         )
 
         Spacer(Modifier.height(4.dp))
+        Text("Поиск по справочнику", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(
+                checked = (values["search_mode"] ?: Util.SEARCH_SOFT) == Util.SEARCH_HARD,
+                onCheckedChange = { put("search_mode", if (it) Util.SEARCH_HARD else Util.SEARCH_SOFT) }
+            )
+            Text("Жёсткий поиск", fontSize = 13.sp)
+        }
+        Text(
+            "Выключено (мягкий) — сначала точное совпадение, затем вхождение части значения. " +
+                "Включено (жёсткий) — только полное совпадение. Это основная настройка: " +
+                "чекбокс «Жёсткий» на экранах поиска и сканера лишь быстро переключает её.",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+        Text("Столбцы поиска (до 3, порядок важен)", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+        (0..2).forEach { index ->
+            val key = searchCols.getOrNull(index)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${index + 1}.", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                OutlinedButton(onClick = { slotMenu = index }) {
+                    Text(if (key == null) "не выбран" else Util.searchColumnLabel(key), fontSize = 12.sp)
+                }
+                if (key != null) {
+                    TextButton(onClick = { setSlot(index, null) }) {
+                        Text("убрать", fontSize = 11.sp, color = Color(0xFFFF8A95))
+                    }
+                }
+            }
+        }
+        Text(
+            "Поиск идёт по включённым столбцам в этом порядке. В окне поиска столбцы можно " +
+                "выключить тапом по чипу — набор запоминается и действует во всей программе, " +
+                "включая «Сбор данных».",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+
+        Spacer(Modifier.height(4.dp))
         Text("Звуки", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Checkbox(
@@ -480,6 +536,42 @@ private fun AppOptionsTab(store: Store) {
             modifier = Modifier.fillMaxWidth()
         ) { Text("Сохранить") }
         if (saved) Text("Сохранено", color = Color(0xFF7CFFC4), fontSize = 13.sp)
+    }
+
+    // выбор столбца для позиции поиска
+    val slot = slotMenu
+    if (slot != null) {
+        AlertDialog(
+            onDismissRequest = { slotMenu = null },
+            title = { Text("Столбец ${slot + 1} поиска") },
+            text = {
+                Column(Modifier.height(420.dp).verticalScroll(rememberScrollState())) {
+                    Util.SEARCH_FIELD_KEYS.forEach { key ->
+                        Text(
+                            Util.searchColumnLabel(key),
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { setSlot(slot, key) }
+                                .padding(vertical = 10.dp)
+                        )
+                    }
+                    if (searchCols.getOrNull(slot) != null) {
+                        Text(
+                            "Убрать из поиска",
+                            fontSize = 14.sp, color = Color(0xFFFF8A95),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { setSlot(slot, null) }
+                                .padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { slotMenu = null }) { Text("Закрыть") }
+            }
+        )
     }
 }
 

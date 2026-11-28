@@ -239,11 +239,12 @@ fun SaleMakerApp() {
                 }
             },
             searchFor = { query ->
-                val hard = Util.searchMode(context) == Util.SEARCH_HARD
+                // столбцы и режим берутся из настроек — их же видно и на экране сканера
                 kit?.let { k ->
-                    (store.findReference(k.id, query, true, exactOnly = hard) +
-                        store.findReference(k.id, query, false, exactOnly = hard))
-                        .distinctBy { it.pp + "|" + it.serial }
+                    store.findReferenceMulti(
+                        k.id, query, Util.activeSearchColumns(context),
+                        exactOnly = Util.isHardSearch(context)
+                    )
                 } ?: emptyList()
             },
             onWork = { row ->
@@ -515,7 +516,6 @@ fun WorkScreen(
     }
 
     var query by remember { mutableStateOf("") }
-    var bySerial by remember { mutableStateOf(true) }
     var results by remember { mutableStateOf<List<ru.kovtun.salemaker.data.RefRow>>(emptyList()) }
     var notFound by remember { mutableStateOf(false) }
     // подтверждение по тапу на карточку найденного оборудования
@@ -549,17 +549,22 @@ fun WorkScreen(
         }
     }
 
-    // «Найти» из сканера: ищем и по серийному номеру, и по номеру п/п
+    // «Найти» из сканера: поиск по включённым столбцам справочника в порядке настройки
     LaunchedEffect(findRequest) {
         val request = findRequest ?: return@LaunchedEffect
         val found = kit?.let { k ->
-            (store.findReference(k.id, request, true) + store.findReference(k.id, request, false))
-                .distinctBy { it.pp + "|" + it.serial }
+            store.findReferenceMulti(
+                k.id, request, Util.activeSearchColumns(context),
+                exactOnly = Util.isHardSearch(context)
+            )
         } ?: emptyList()
         query = request
         results = found
         notFound = found.isEmpty()
-        if (found.isEmpty()) message = "В справочнике нет ни серийного номера, ни п/п «$request»"
+        if (found.isEmpty()) {
+            message = "В справочнике нет совпадений по «$request» (столбцы: " +
+                Util.activeSearchColumns(context).joinToString(", ") { Util.searchColumnLabel(it) } + ")"
+        }
         findValue = null
     }
 
@@ -582,25 +587,19 @@ fun WorkScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
 
-            // поле поиска + режим «жёсткий» в одной строке с выбором поля
+            // столбцы поиска (тап включает/выключает) + режим «жёсткий» в одной строке
             var searchMode by remember { mutableStateOf(Util.searchMode(context)) }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CompactChip(bySerial, "Серийный номер") { bySerial = true }
-                CompactChip(!bySerial, "Номер по п/п") { bySerial = false }
-                Spacer(Modifier.weight(1f))
-                Checkbox(
-                    checked = searchMode == Util.SEARCH_HARD,
-                    onCheckedChange = { hard ->
-                        val mode = if (hard) Util.SEARCH_HARD else Util.SEARCH_SOFT
-                        searchMode = mode
-                        Util.setSearchMode(context, mode)
-                    },
-                    modifier = Modifier.size(26.dp)
+            var activeCols by remember { mutableStateOf(Util.activeSearchColumns(context)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SearchColumnsRow(
+                    active = activeCols,
+                    modifier = Modifier.weight(1f),
+                    onToggle = { key -> activeCols = Util.toggleSearchColumn(context, key) }
                 )
-                Text("Жёсткий", fontSize = 10.sp, color = Color(0xFF8FA6C4))
+                SearchModeCheckbox(searchMode, onMode = { mode ->
+                    searchMode = mode
+                    Util.setSearchMode(context, mode)
+                })
             }
 
             Row(
@@ -610,7 +609,12 @@ fun WorkScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text(if (bySerial) "Серийный номер" else "Номер по п/п", fontSize = 11.sp) },
+                    label = {
+                        Text(
+                            activeCols.joinToString(", ") { Util.searchColumnLabel(it) },
+                            fontSize = 11.sp
+                        )
+                    },
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -620,8 +624,9 @@ fun WorkScreen(
                     enabled = query.isNotBlank() && kit != null,
                     onClick = {
                         val hard = searchMode == Util.SEARCH_HARD
-                        val found = kit?.let { store.findReference(it.id, query, bySerial, exactOnly = hard) }
-                            ?: emptyList()
+                        val found = kit?.let {
+                            store.findReferenceMulti(it.id, query, activeCols, exactOnly = hard)
+                        } ?: emptyList()
                         results = found
                         notFound = found.isEmpty()
                     },
@@ -725,7 +730,10 @@ fun WorkScreen(
                     title = { Text("Не найдено") },
                     text = {
                         Text(
-                            "Оборудования с номером «$query» нет в справочнике. Проверьте номер или продолжите вручную."
+                            "Оборудования с номером «$query» нет в справочнике. " +
+                                "Поиск шёл по столбцам: " +
+                                activeCols.joinToString(", ") { Util.searchColumnLabel(it) } +
+                                ". Проверьте номер или продолжите вручную."
                         )
                     },
                     confirmButton = {
@@ -818,15 +826,3 @@ fun FilterChip(selected: Boolean, text: String, onClick: () -> Unit) {
 }
 
 /** Компактный переключатель поля поиска — меньше стандартных кнопок. */
-@Composable
-private fun CompactChip(selected: Boolean, text: String, onClick: () -> Unit) {
-    if (selected) {
-        Button(onClick = onClick, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text(text, fontSize = 10.sp)
-        }
-    } else {
-        OutlinedButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text(text, fontSize = 10.sp)
-        }
-    }
-}

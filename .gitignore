@@ -20,6 +20,7 @@ out/
 
 # ---- Build artifacts: APKs are published separately, not in the repo ---
 *.apk
+*.idsig
 *.aab
 *.ap_
 *.aar

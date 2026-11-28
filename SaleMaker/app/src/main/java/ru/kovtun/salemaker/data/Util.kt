@@ -25,6 +25,67 @@ object Util {
 
     fun isHardSearch(context: Context): Boolean = searchMode(context) == SEARCH_HARD
 
+    // ---- столбцы поиска по справочнику: до 3, порядок = приоритет -----------------
+
+    /** Настроенный порядок поиска, например `serial,pp,inv`. */
+    const val SEARCH_COLS = "search_columns"
+
+    /** Какие из настроенных столбцов включены сейчас (тап по чипу в окне поиска). */
+    const val SEARCH_COLS_ACTIVE = "search_columns_active"
+
+    /** Ключи столбцов справочника, доступных для поиска. */
+    val SEARCH_FIELD_KEYS = SearchColumns.FIELDS
+
+    /** Поиск по умолчанию — как было до настройки: серийный номер, затем номер п/п. */
+    val DEFAULT_SEARCH_COLUMNS = SearchColumns.DEFAULT
+
+    /** Короткие подписи для чипов: длинные названия не помещаются в строку. */
+    private val SEARCH_SHORT = mapOf(
+        "serial" to "Серийный",
+        "pp" to "п/п",
+        "type" to "Тип",
+        "name" to "Наимен.",
+        "inv" to "Инв. №",
+        "cost" to "Стоим.",
+        "date" to "Дата",
+        "place" to "Место",
+        "os" to "Баланс",
+        "act" to "Акт",
+    )
+
+    fun searchColumnLabel(key: String): String = SEARCH_SHORT[key] ?: key
+
+    private fun parseColumns(raw: String?): List<String> = SearchColumns.parse(raw)
+
+    /** Настроенные столбцы поиска (не больше трёх, порядок сохраняется). */
+    fun searchColumns(context: Context): List<String> =
+        SearchColumns.configured(settings(context)[SEARCH_COLS])
+
+    fun setSearchColumns(context: Context, cols: List<String>) {
+        val clean = SearchColumns.clean(cols)
+        saveSetting(context, SEARCH_COLS, clean.joinToString(","))
+        // активные столбцы не могут выйти за пределы настроенных
+        val active = activeSearchColumns(context).filter { it in clean }
+        saveSetting(context, SEARCH_COLS_ACTIVE, (active.ifEmpty { clean }).joinToString(","))
+    }
+
+    /** Включённые сейчас столбцы в порядке настройки (по умолчанию — все настроенные). */
+    fun activeSearchColumns(context: Context): List<String> =
+        SearchColumns.active(searchColumns(context), settings(context)[SEARCH_COLS_ACTIVE])
+
+    fun setActiveSearchColumns(context: Context, active: List<String>) {
+        val cols = searchColumns(context)
+        val clean = active.filter { it in cols }.distinct()
+        saveSetting(context, SEARCH_COLS_ACTIVE, (clean.ifEmpty { cols }).joinToString(","))
+    }
+
+    /** Тап по чипу столбца: выключает или включает его. Хотя бы один столбец остаётся. */
+    fun toggleSearchColumn(context: Context, key: String): List<String> {
+        val next = SearchColumns.toggle(searchColumns(context), activeSearchColumns(context), key)
+        setActiveSearchColumns(context, next)
+        return activeSearchColumns(context)
+    }
+
     fun settings(context: Context): MutableMap<String, String> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val out = HashMap<String, String>()

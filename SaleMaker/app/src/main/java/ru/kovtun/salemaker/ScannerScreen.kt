@@ -152,6 +152,10 @@ fun ScannerScreen(
     var history by remember { mutableStateOf(loadHistory(context)) }
     // режим поиска по справочнику (общий с основным экраном, хранится в настройках)
     var searchMode by remember { mutableStateOf(Util.searchMode(context)) }
+    // включённые столбцы поиска — те же, что в настройках приложения и на рабочем экране
+    var activeCols by remember { mutableStateOf(Util.activeSearchColumns(context)) }
+    // бегущая линия активна только во время считывания (тап/цикл/распознавание строки)
+    var scanActive by remember { mutableStateOf(!ocrMode && !barcodeTap) }
 
     val paused = remember { AtomicBoolean(barcodeTap && !ocrMode) }
     val ocrRef = remember { AtomicBoolean(ocrMode) }
@@ -242,6 +246,7 @@ fun ScannerScreen(
     fun recognizeFile(file: File) {
         val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
         if (decoded == null) {
+            scanActive = false
             Toast.makeText(context, "Снимок не прочитан", Toast.LENGTH_SHORT).show()
             return
         }
@@ -266,12 +271,17 @@ fun ScannerScreen(
                 Log.w("SaleMaker", "ocr failed", it)
                 Toast.makeText(context, "Ошибка распознавания", Toast.LENGTH_SHORT).show()
             }
-            .addOnCompleteListener { file.delete() }
+            .addOnCompleteListener {
+                file.delete()
+                // цикл распознавания закончен — линия возвращается в центр зоны
+                scanActive = false
+            }
     }
 
     fun captureText() {
         val capture = useCases[2] as? ImageCapture
         if (capture == null) {
+            scanActive = false
             Toast.makeText(context, "Камера ещё не готова", Toast.LENGTH_SHORT).show()
             return
         }
@@ -287,6 +297,7 @@ fun ScannerScreen(
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.w("SaleMaker", "capture failed", exception)
+                    scanActive = false
                     Toast.makeText(context, "Не удалось сделать снимок", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -355,8 +366,10 @@ fun ScannerScreen(
                                 val dy = event.y - downY
                                 val quick = System.currentTimeMillis() - downAt < 500
                                 if (quick && dx * dx + dy * dy < 24f * 24f) {
-                                    if (ocrMode) captureText()
-                                    else {
+                                    if (ocrMode) {
+                                        scanActive = true          // узнаём строку — линия бежит
+                                        captureText()
+                                    } else {
                                         if (result != null) {
                                             result = null
                                             resultFormat = ""
@@ -366,6 +379,7 @@ fun ScannerScreen(
                                             cycleUntil.set(System.currentTimeMillis() + 6000L)
                                         }
                                         paused.set(false)
+                                        scanActive = true              // считывание началось
                                     }
                                 }
                             }
@@ -424,7 +438,10 @@ fun ScannerScreen(
                         }
                         // режим «по тапу»: цикл ограничен по времени
                         if (barcodeTapRef.get() && System.currentTimeMillis() > cycleUntil.get()) {
-                            paused.set(true)
+                            // цикл закончился — гасим линию (один раз, без спама из потока анализа)
+                            if (paused.compareAndSet(false, true)) {
+                                android.os.Handler(context.mainLooper).post { scanActive = false }
+                            }
                             proxy.close()
                             return@setAnalyzer
                         }
@@ -458,6 +475,7 @@ fun ScannerScreen(
                             android.os.Handler(context.mainLooper).post {
                                 result = v
                                 resultFormat = format
+                                scanActive = false            // значение считано — линия встаёт
                                 history = pushHistory(context, v, format)
                             }
                         }
@@ -529,6 +547,7 @@ fun ScannerScreen(
                 view.sizeFactor = regionScale
                 view.textMode = ocrMode
                 view.showReadLine = ocrMode
+                view.scanning = scanActive
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -579,6 +598,7 @@ fun ScannerScreen(
                             resultFormat = ""
                             // в режиме «по тапу» после переключения ждём тап
                             paused.set(!ocrMode && barcodeTap)
+                            scanActive = !ocrMode && !barcodeTap
                         },
                         modifier = Modifier.weight(1.1f)
                     ) { Text(if (ocrMode) "ТЕКСТ" else "ШТРИХКОД", fontSize = 11.sp) }
@@ -684,6 +704,20 @@ fun ScannerScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // столбцы поиска и режим «жёсткий» — над строкой значения, как в остальных окнах
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SearchColumnsRow(
+                                active = activeCols,
+                                modifier = Modifier.weight(1f),
+                                onToggle = { key ->
+                                    activeCols = Util.toggleSearchColumn(context, key)
+                                }
+                            )
+                            SearchModeCheckbox(searchMode, onMode = { mode ->
+                                searchMode = mode
+                                Util.setSearchMode(context, mode)
+                            })
+                        }
                         androidx.compose.material3.OutlinedTextField(
                             value = result.orEmpty(),
                             onValueChange = { result = it },
@@ -695,13 +729,6 @@ fun ScannerScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(resultFormat, color = Color(0xFF8FA6C4), fontSize = 11.sp)
-                        SearchModeRow(
-                            mode = searchMode,
-                            onMode = { mode ->
-                                searchMode = mode
-                                Util.setSearchMode(context, mode)
-                            }
-                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = { onAccept(result.orEmpty()) },
@@ -733,8 +760,11 @@ fun ScannerScreen(
                                         // режим «по тапу»: после «ЕЩЁ» ждём тап, а не читаем сразу
                                         cycleUntil.set(0L)
                                         paused.set(true)
+                                        scanActive = false
                                     } else {
                                         paused.set(false)
+                                        // в режиме текста считывание начнётся только по тапу
+                                        scanActive = !ocrMode
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -816,6 +846,7 @@ fun ScannerScreen(
                                     result = item.value
                                     resultFormat = item.format
                                     paused.set(true)
+                                    scanActive = false
                                     showHistory = false
                                 }.padding(vertical = 8.dp)
                             ) {

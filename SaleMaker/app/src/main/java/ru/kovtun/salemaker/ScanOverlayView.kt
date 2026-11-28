@@ -27,7 +27,7 @@ class ScanOverlayView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
     }
 
-    private var phase = 0f
+    private var phase = REST_PHASE
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 2000
         repeatCount = ValueAnimator.INFINITE
@@ -35,6 +35,17 @@ class ScanOverlayView @JvmOverloads constructor(
     }
 
     private val box = RectF()
+
+    /**
+     * Идёт ли считывание прямо сейчас. Линия бежит только во время сканирования:
+     * в режиме «по тапу» — от тапа до конца цикла, в режиме текста — пока распознаётся строка.
+     */
+    var scanning: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) startRun() else stopRun()
+        }
 
     /** 0 — узкая строка, 1 — широкий бар. */
     /** Множитель высоты зоны (0.5…2.0). */
@@ -75,7 +86,22 @@ class ScanOverlayView @JvmOverloads constructor(
             }
         }
 
-    init { animator.start() }
+    private fun startRun() {
+        if (!animator.isStarted) animator.start()
+        invalidate()
+    }
+
+    /** Остановка: линия (зелёная или красная) остаётся в середине зоны. */
+    private fun stopRun() {
+        if (animator.isStarted) animator.cancel()
+        phase = REST_PHASE
+        invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (scanning) startRun() else stopRun()
+    }
 
     override fun onDetachedFromWindow() {
         animator.cancel()
@@ -123,13 +149,20 @@ class ScanOverlayView @JvmOverloads constructor(
         canvas.drawLine(box.right - r, box.bottom, box.right - len, box.bottom, frame)
 
         if (showReadLine) {
-            val centerY = box.centerY()
-            canvas.drawLine(box.left - 6f, centerY, box.right + 6f, centerY, readLine)
-            canvas.drawLine(box.left - 6f, centerY - 12f, box.left - 6f, centerY + 12f, readLine)
-            canvas.drawLine(box.right + 6f, centerY - 12f, box.right + 6f, centerY + 12f, readLine)
-        } else {
+            // режим текста: красная линия бежит, пока идёт распознавание, иначе стоит по центру
+            val y = if (scanning) box.top + box.height() * phase else box.centerY()
+            canvas.drawLine(box.left - 6f, y, box.right + 6f, y, readLine)
+            canvas.drawLine(box.left - 6f, y - 12f, box.left - 6f, y + 12f, readLine)
+            canvas.drawLine(box.right + 6f, y - 12f, box.right + 6f, y + 12f, readLine)
+        } else if (scanning) {
+            // зелёная линия видна только во время активного считывания
             val y = box.top + box.height() * phase
             canvas.drawRect(box.left + 12f, y - 1.5f, box.right - 12f, y + 1.5f, line)
         }
+    }
+
+    private companion object {
+        /** Позиция линии в покое — середина зоны сканирования. */
+        const val REST_PHASE = 0.5f
     }
 }

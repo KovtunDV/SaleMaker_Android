@@ -31,6 +31,21 @@ object CheckLoader {
         return n.endsWith(".xlsx") || n.endsWith(".xls")
     }
 
+    /** Имя выбранного документа (SAF отдаёт «msf:…» вместо имени файла). */
+    fun displayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val name = c.getString(0)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "файл"
+    }
+
     /** Таблица из сохранённого списка «Сбора данных». */
     fun fromList(context: Context, listId: String, options: Options = Options()): CheckRules.Table? {
         val list = DataLists.load(context, listId) ?: return null

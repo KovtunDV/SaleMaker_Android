@@ -485,36 +485,26 @@ fun HomeScreen(
             Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (kit == null) "Комплект не импортирован" else "Комплект АПК", fontWeight = FontWeight.Bold)
-                    if (kit == null) {
-                        Text("Примите ZIP-пакет, полученный из SaleMaker.", fontSize = 14.sp)
-                    } else {
-                        if (kit.packageLabel.isNotBlank()) {
-                            Text("Пакет: ${kit.packageLabel}", fontSize = 14.sp)
-                        }
-                        Text(
-                            "Справочник: " + if (kit.refEmpty) "${kit.refColumns.size} колонок (без строк)"
-                            else Util.pluralRows(kit.refRows),
-                            fontSize = 13.sp
-                        )
-                        Text("Город: ${kit.city}", fontSize = 13.sp)
-                        Text("Комплект: ${kit.kitId}", fontSize = 12.sp)
-                        if (kit.dictionaryVersion.isNotBlank()) {
-                            Text("Версия справочника: ${kit.dictionaryVersion}", fontSize = 12.sp)
-                        }
-                        Text(
-                            "Принят: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru"))
-                                .format(Date(kit.importedAt)),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Button(
-                        onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (kit == null) "Принять пакет АПК" else "Принять новый пакет") }
-                }
+            ModeCard(
+                title = if (kit == null) "Комплект не импортирован" else "Комплект АПК",
+                status = if (kit == null) {
+                    "Примите ZIP-пакет, полученный из SaleMaker."
+                } else {
+                    listOfNotNull(
+                        kit.packageLabel.ifBlank { null },
+                        "Справочник: " + if (kit.refEmpty) "${kit.refColumns.size} колонок (без строк)"
+                        else Util.pluralRows(kit.refRows),
+                        "Город: ${kit.city}",
+                        "Комплект: ${kit.kitId}",
+                        kit.dictionaryVersion.ifBlank { null }?.let { "Версия справочника: $it" },
+                        "Принят: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru")).format(Date(kit.importedAt)),
+                    ).joinToString("\n")
+                },
+            ) {
+                Button(
+                    onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (kit == null) "Принять пакет АПК" else "Принять новый пакет") }
             }
 
             if (progress != null) {
@@ -554,47 +544,54 @@ fun HomeScreen(
                 }
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Реестр", fontWeight = FontWeight.Bold)
-                    if (registry == null) {
-                        Text("Открытого реестра нет", fontSize = 14.sp)
-                        Button(
-                            enabled = kit != null,
-                            onClick = {
-                                val city = Util.settings(context)["city_ctx"] ?: kit?.city ?: "Город"
-                                registryName = "Реестр_${city}_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-                                showNewRegistry = true
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Начать новый реестр") }
-                    } else {
-                        val rows = remember(registry.id, report) { store.records(registry.id) }
-                        Text(registry.name, fontSize = 14.sp)
-                        Text("Записей: ${rows.size}", fontSize = 12.sp)
-                        Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("Продолжить") }
-                    }
+            // ---- режимы работы: одинаковые плашки ----
+
+            if (registry == null) {
+                ModeCard(title = "Реестр", status = "Открытого реестра нет") {
+                    Button(
+                        enabled = kit != null,
+                        onClick = {
+                            val city = Util.settings(context)["city_ctx"] ?: kit?.city ?: "Город"
+                            registryName = "Реестр_${city}_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                            showNewRegistry = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Начать новый реестр") }
+                }
+            } else {
+                val rows = remember(registry.id, report) { store.records(registry.id) }
+                ModeCard(
+                    title = "Реестр",
+                    status = registry.name + "\nЗаписей: ${rows.size}",
+                ) {
+                    Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("Продолжить") }
                 }
             }
 
-            OutlinedButton(onClick = onDataCapture, modifier = Modifier.fillMaxWidth()) {
-                Text("Сбор данных (таблица)")
+            ModeCard(
+                title = "Сбор данных",
+                status = run {
+                    DataDraft.load(context)
+                    "Свободная таблица: ${DataDraft.cols} " +
+                        (if (DataDraft.cols == 1) "столбец" else "столбца") +
+                        " · строк: ${DataDraft.rows.size}"
+                },
+            ) {
+                Button(onClick = onDataCapture, modifier = Modifier.fillMaxWidth()) {
+                    Text("Открыть таблицу")
+                }
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Чекование списка", fontWeight = FontWeight.Bold)
-                    if (CheckList.isLoaded()) {
-                        Text(
-                            "${CheckList.title} · отмечено ${CheckList.markedCount} из ${CheckList.total}",
-                            fontSize = 12.sp, color = Color(0xFF8FA6C4)
-                        )
-                    } else {
-                        Text("Загрузите список и сверяйте отсканированные значения", fontSize = 12.sp)
-                    }
-                    Button(onClick = onCheckList, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (CheckList.isLoaded()) "Продолжить чекование" else "Начать чекование")
-                    }
+            ModeCard(
+                title = "Чекование списка",
+                status = if (CheckList.isLoaded()) {
+                    "${CheckList.title} · отмечено ${CheckList.markedCount} из ${CheckList.total}"
+                } else {
+                    "Загрузите список и сверяйте отсканированные значения"
+                },
+            ) {
+                Button(onClick = onCheckList, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (CheckList.isLoaded()) "Продолжить чекование" else "Начать чекование")
                 }
             }
 
@@ -752,6 +749,29 @@ private fun LabelValue(label: String, value: String) {
     Row(verticalAlignment = Alignment.Top) {
         Text("$label: ", fontSize = 12.sp, color = Color(0xFF8FA6C4))
         Text(value, fontSize = 12.sp)
+    }
+}
+
+/**
+ * Плашка режима на главном экране: одинаковые заголовок, состояние и действие
+ * у всех режимов, рамка отделяет блоки друг от друга.
+ */
+@Composable
+private fun ModeCard(
+    title: String,
+    status: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26)),
+        border = BorderStroke(1.dp, Color(0xFF243244)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(status, fontSize = 12.sp, color = Color(0xFF8FA6C4), lineHeight = 16.sp)
+            content()
+        }
     }
 }
 

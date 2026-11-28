@@ -157,7 +157,6 @@ object CheckRules {
  */
 object CheckList {
 
-    private const val FILE = "check_session.json"
 
     var title: String = ""
     var sourceLabel: String = ""
@@ -171,12 +170,25 @@ object CheckList {
     /** Значение, пришедшее из сканера; экран забирает его и сбрасывает. */
     var pendingScan: String? = null
 
+    /** Идентификатор сохранённой сессии чекования (файл `check_<id>.json`). */
+    var sessionId: String = ""
+
+    /** Запись в списке сохранённых сессий. */
+    data class SessionEntry(
+        val id: String,
+        val name: String,
+        val source: String,
+        val marked: Int,
+        val total: Int,
+        val updatedAt: Long,
+    )
+
     val total: Int get() = rows.size
     val markedCount: Int get() = rows.count { it.marked }
 
     fun isLoaded(): Boolean = rows.isNotEmpty() || columns.isNotEmpty()
 
-    /** Новая таблица чекования: отметки сбрасываются, поиск — по «серийным» колонкам. */
+    /** Новая таблица чекования: новая сессия, отметки сбрасываются. */
     fun start(title: String, sourceLabel: String, table: CheckRules.Table) {
         this.title = title
         this.sourceLabel = sourceLabel
@@ -184,6 +196,7 @@ object CheckList {
         rows = table.rows.mapIndexed { i, cells -> CheckRow(number = i + 1, cells = cells) }
         searchCols = CheckRules.defaultSearchColumns(table.columns)
         pendingScan = null
+        sessionId = ""
     }
 
     fun mark(number: Int, value: String) {
@@ -205,6 +218,7 @@ object CheckList {
         rows = emptyList()
         searchCols = emptyList()
         pendingScan = null
+        sessionId = ""
     }
 
     fun visibleRows(): List<CheckRow> = CheckRules.sorted(rows, sort)
@@ -223,7 +237,8 @@ object CheckList {
             )
         }
         return JSONObject().apply {
-            put("v", 1)
+            put("v", 2)
+            put("id", sessionId)
             put("title", title)
             put("source", sourceLabel)
             put("columns", JSONArray(columns))
@@ -236,6 +251,7 @@ object CheckList {
     }
 
     fun fromJson(o: JSONObject) {
+        sessionId = o.optString("id")
         title = o.optString("title")
         sourceLabel = o.optString("source")
         val cols = ArrayList<String>()
@@ -265,20 +281,113 @@ object CheckList {
         sequential = o.optBoolean("seq", true)
     }
 
+    /** Сохраняет сессию в `files/check_<id>.json` и обновляет список сессий. */
     fun save(context: Context) {
+        if (!isLoaded()) return
+        if (sessionId.isBlank()) sessionId = java.util.UUID.randomUUID().toString()
         runCatching {
-            File(context.filesDir, FILE).writeText(toJson().toString(), Charsets.UTF_8)
+            fileOf(context, sessionId).writeText(toJson().toString(), Charsets.UTF_8)
+            putSession(context, SessionEntry(sessionId, title, sourceLabel, markedCount, total, System.currentTimeMillis()))
         }
     }
 
+    /** Загружает последнюю сохранённую сессию (совместимо со старым `check_session.json`). */
     fun load(context: Context) {
-        val file = File(context.filesDir, FILE)
-        if (!file.exists()) return
-        runCatching { fromJson(JSONObject(file.readText(Charsets.UTF_8))) }
+        val legacy = File(context.filesDir, LEGACY_FILE)
+        if (legacy.exists()) {
+            runCatching {
+                fromJson(JSONObject(legacy.readText(Charsets.UTF_8)))
+                sessionId = ""
+                save(context)
+                legacy.delete()
+            }
+            return
+        }
+        val last = sessions(context).maxByOrNull { it.updatedAt } ?: return
+        open(context, last.id)
     }
 
+    /** Сохранённые сессии чекования, свежие сверху. */
+    fun sessions(context: Context): List<SessionEntry> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_INDEX, null) ?: return emptyList()
+        val out = ArrayList<SessionEntry>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    SessionEntry(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        source = o.optString("source"),
+                        marked = o.optInt("marked", 0),
+                        total = o.optInt("total", 0),
+                        updatedAt = o.optLong("updated", 0),
+                    )
+                )
+            }
+        }
+        return out.filter { fileOf(context, it.id).exists() }.sortedByDescending { it.updatedAt }
+    }
+
+    /** Открывает сохранённую сессию для дозаполнения. */
+    fun open(context: Context, id: String): Boolean {
+        val file = fileOf(context, id)
+        if (!file.exists()) return false
+        return runCatching {
+            fromJson(JSONObject(file.readText(Charsets.UTF_8)))
+            sessionId = id
+            pendingScan = null
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Удаляет текущую сессию (файл и запись в списке). */
     fun delete(context: Context) {
+        val id = sessionId
         clearAll()
-        File(context.filesDir, FILE).delete()
+        if (id.isNotBlank()) deleteSession(context, id)
+    }
+
+    fun deleteSession(context: Context, id: String) {
+        fileOf(context, id).delete()
+        removeSession(context, id)
+        if (sessionId == id) sessionId = ""
+    }
+
+    private fun fileOf(context: Context, id: String): File =
+        File(context.filesDir, "check_$id.json")
+
+    private fun putSession(context: Context, entry: SessionEntry) {
+        val entries = sessions(context).filter { it.id != entry.id }.toMutableList()
+        entries.add(entry)
+        putIndex(context, entries)
+    }
+
+    private fun removeSession(context: Context, id: String) {
+        putIndex(context, sessions(context).filter { it.id != id })
+    }
+
+    private fun putIndex(context: Context, entries: List<SessionEntry>) {
+        val arr = JSONArray()
+        entries.forEach { e ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", e.id)
+                    put("name", e.name)
+                    put("source", e.source)
+                    put("marked", e.marked)
+                    put("total", e.total)
+                    put("updated", e.updatedAt)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_INDEX, arr.toString()).apply()
     }
 }
+
+private const val LEGACY_FILE = "check_session.json"
+private const val PREFS = "check_sessions"
+private const val KEY_INDEX = "index"

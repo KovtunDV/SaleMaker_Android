@@ -82,8 +82,12 @@ object DataTables {
     fun exportBaseName(): String = sanitize(DataDraft.name.ifBlank { "Сбор_данных" })
 
     private fun buildExportFile(context: Context, resolver: RefAutofill, format: String): File? = runCatching {
-        val rows = DataDraft.tableRows { row, auto ->
-            resolver.value(auto, row.getOrElse(auto.srcCol) { "" })
+        val fill = DataDraft.autofill
+        val rows = DataDraft.tableRows { row ->
+            if (!fill.enabled) emptyList()
+            else fill.fields.map { field ->
+                resolver.value(context, fill, field, row.getOrElse(fill.srcCol) { "" })
+            }
         }
         val base = exportBaseName()
         if (format == FORMAT_XLSX) {
@@ -185,8 +189,12 @@ object DataTables {
         DataDraft.updatedAt = System.currentTimeMillis()
 
         val model = DataDraft.toJson()
-        val csv = DataDraft.csvText { row, auto ->
-            resolver.value(auto, row.getOrElse(auto.srcCol) { "" })
+        val fill = DataDraft.autofill
+        val csv = DataDraft.csvText { row ->
+            if (!fill.enabled) emptyList()
+            else fill.fields.map { field ->
+                resolver.value(context, fill, field, row.getOrElse(fill.srcCol) { "" })
+            }
         }
 
         val d = dir(context)

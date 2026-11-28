@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.kovtun.salemaker.data.AutoField
+import ru.kovtun.salemaker.data.AutoFill
+import ru.kovtun.salemaker.data.AutoFillSource
 import ru.kovtun.salemaker.data.DataTables
 import ru.kovtun.salemaker.data.DataTemplates
 import ru.kovtun.salemaker.data.KitInfo
@@ -201,9 +205,14 @@ fun DataCaptureScreen(
     val dupInput = remember(t) {
         (0 until DataDraft.cols).map { c -> DataDraft.duplicates(c) }
     }
-    val dupAuto = remember(t) {
-        DataDraft.autoCols.map { auto ->
-            DataDraft.duplicatesOf(DataDraft.rows.map { r -> resolver.value(auto, r.getOrElse(auto.srcCol) { "" }) })
+    // одно правило автозаполнения на таблицу: значения его столбцов и проверка дублей
+    val fill = DataDraft.autofill
+    val dupAuto = remember(t, fill) {
+        fill.fields.map { field ->
+            if (!field.dupCheck) emptySet<String>()
+            else DataDraft.duplicatesOf(
+                DataDraft.rows.map { r -> resolver.value(context, fill, field, r.getOrElse(fill.srcCol) { "" }) }
+            )
         }
     }
 
@@ -270,8 +279,8 @@ fun DataCaptureScreen(
                         for (c in 0 until DataDraft.cols) {
                             HeaderCell(DataDraft.colTitle(c), CELL_W, dupMark = DataDraft.inputDup.getOrElse(c) { false })
                         }
-                        DataDraft.autoCols.forEach { a ->
-                            HeaderCell(a.title.ifBlank { "Авто" }, AUTO_W, dupMark = a.dupCheck)
+                        fill.fields.forEach { field ->
+                            HeaderCell(field.title, AUTO_W, dupMark = field.dupCheck)
                         }
                         Spacer(Modifier.width(30.dp))
                     }
@@ -307,10 +316,10 @@ fun DataCaptureScreen(
                                 onDone = { tryCommit() }
                             )
                         }
-                        DataDraft.autoCols.forEach { a ->
-                            val src = DataDraft.draft.getOrElse(a.srcCol) { "" }
-                            val v = resolver.value(a, src)
-                            val isDup = dupAuto.getOrNull(DataDraft.autoCols.indexOf(a))?.contains(v.trim().uppercase()) == true
+                        fill.fields.forEachIndexed { index, field ->
+                            val src = DataDraft.draft.getOrElse(fill.srcCol) { "" }
+                            val v = resolver.value(context, fill, field, src)
+                            val isDup = dupAuto.getOrNull(index)?.contains(v.trim().uppercase()) == true
                             ValueCell(v, AUTO_W, dup = isDup, muted = true, onClick = null)
                         }
                         // перенос строки в таблицу (в том числе частично заполненной)
@@ -351,9 +360,9 @@ fun DataCaptureScreen(
                                 }
                             )
                         }
-                        DataDraft.autoCols.forEach { a ->
-                            val v = resolver.value(a, row.getOrElse(a.srcCol) { "" })
-                            val isDup = dupAuto.getOrNull(DataDraft.autoCols.indexOf(a))?.contains(v.trim().uppercase()) == true
+                        fill.fields.forEachIndexed { index, field ->
+                            val v = resolver.value(context, fill, field, row.getOrElse(fill.srcCol) { "" })
+                            val isDup = dupAuto.getOrNull(index)?.contains(v.trim().uppercase()) == true
                             ValueCell(v, AUTO_W, dup = isDup, muted = true, onClick = null)
                         }
                         Box(
@@ -403,25 +412,24 @@ fun DataCaptureScreen(
 
     editCell?.let { cell ->
         val col = cell.col
-        val boundAutos = DataDraft.autoCols.filter { it.srcCol == col }
+        val autoFill = DataDraft.autofill
+        val autoApplies = autoFill.enabled && autoFill.srcCol == col
         var searchDone by remember(cell.rowIndex, col) { mutableStateOf(false) }
         var found by remember(cell.rowIndex, col) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
         var searchMode by remember(cell.rowIndex, col) { mutableStateOf(Util.searchMode(context)) }
         // столбцы поиска — те же, что в настройках приложения и на остальных экранах
         var activeCols by remember(cell.rowIndex, col) { mutableStateOf(Util.activeSearchColumns(context)) }
-        // найденные карточки: если их несколько — пользователь выбирает нужную
+        // найденные записи: если их несколько — пользователь выбирает нужную
         var foundRows by remember(cell.rowIndex, col) {
-            mutableStateOf<List<ru.kovtun.salemaker.data.RefRow>>(emptyList())
+            mutableStateOf<List<Map<String, String>>>(emptyList())
         }
-        // какая карточка выбрана вручную (когда поиск дал несколько результатов)
-        var pickedSerial by remember(cell.rowIndex, col) { mutableStateOf<String?>(null) }
-        val autoRule = boundAutos.firstOrNull()
+        var pickedRow by remember(cell.rowIndex, col) { mutableStateOf<Map<String, String>?>(null) }
 
         fun preview(value: String): List<Pair<String, String>> {
             val v = value.trim()
             if (v.isEmpty() || kit == null) return emptyList()
-            if (boundAutos.isNotEmpty()) {
-                return boundAutos.map { a -> RefFields.label(a.field) to resolver.value(a, v) }
+            if (autoApplies) {
+                return autoFill.fields.map { f -> f.title to resolver.value(context, autoFill, f, v) }
             }
             val row = runCatching {
                 store.findReferenceMulti(kit.id, v, activeCols, exactOnly = searchMode == Util.SEARCH_HARD)
@@ -474,14 +482,14 @@ fun DataCaptureScreen(
                                 DataDraft.setCell(cell.rowIndex, col, editText.trim())
                                 resolver.clear()
                                 DataDraft.save(context)
-                                val rows = autoRule?.let { rule ->
-                                    resolver.valuesFor(rule, editText).also { list ->
+                                val rows = if (autoApplies) {
+                                    resolver.matches(context, autoFill, editText).also { list ->
                                         // единственное совпадение применяем сразу
-                                        if (list.size == 1) resolver.pick(rule, list.first())
+                                        if (list.size == 1) resolver.pick(list.first(), editText)
                                     }
-                                } ?: emptyList()
+                                } else emptyList()
                                 foundRows = rows
-                                pickedSerial = null
+                                pickedRow = null
                                 found = preview(editText)
                                 searchDone = true
                                 tick++
@@ -493,47 +501,48 @@ fun DataCaptureScreen(
                         if (kit == null) {
                             Text("Комплект не импортирован — поиск недоступен", fontSize = 11.sp, color = DUP)
                         } else if (foundRows.size > 1) {
-                            // неоднозначно: показываем карточки, выбор применяется ко всем столбцам правила
-                            Text(
-                                if (pickedSerial == null) "Найдено ${foundRows.size} карточек — выберите нужную:"
-                                else "Выбрана карточка $pickedSerial — значения подставлены",
-                                fontSize = 11.sp, color = OK
-                            )
-                            if (pickedSerial != null) {
+                            // неоднозначно: показываем записи, выбор применяется ко всем столбцам правила
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (pickedRow == null) "Найдено ${foundRows.size} записей — выберите нужную:"
+                                    else "Выбрана запись — значения подставлены",
+                                    fontSize = 11.sp, color = OK, modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pickedRow != null) {
                                 found.filter { it.second.isNotBlank() }.forEach { (label, value) ->
                                     Text("$label: $value", fontSize = 11.sp, color = Color(0xFF9FD8C0))
                                 }
                             }
                             LazyColumn(Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 items(foundRows) { row ->
-                                    val chosen = pickedSerial != null && row.serial == pickedSerial
+                                    val chosen = pickedRow == row
                                     Card(
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (chosen) Color(0xFF16334A) else Color(0xFF121A26)
                                         ),
                                         border = if (chosen) androidx.compose.foundation.BorderStroke(1.dp, OK) else null,
                                         modifier = Modifier.fillMaxWidth().clickable {
-                                            autoRule?.let { resolver.pick(it, row) }
-                                            pickedSerial = row.serial
+                                            resolver.pick(row, editText)
+                                            pickedRow = row
                                             found = preview(editText)
                                             tick++
                                         }
                                     ) {
                                         Column(Modifier.padding(8.dp)) {
-                                            Text(
-                                                row.serial.ifBlank { "без номера" },
-                                                fontSize = 12.sp, fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                listOf(row.type, row.name).filter { it.isNotBlank() }
-                                                    .joinToString(" · "),
-                                                fontSize = 10.sp, color = MUTED, maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                "п/п ${row.pp} · инв. ${row.inv}",
-                                                fontSize = 10.sp, color = MUTED
-                                            )
+                                            val head = autoFill.searchColumns.firstOrNull()?.let { row[it] }
+                                                .orEmpty().ifBlank { row.values.firstOrNull().orEmpty() }
+                                            Text(head, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            val tail = listOfNotNull(
+                                                row["name"]?.takeIf { it.isNotBlank() },
+                                                row["type"]?.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ")
+                                            if (tail.isNotBlank()) {
+                                                Text(
+                                                    tail, fontSize = 10.sp, color = MUTED, maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -549,10 +558,10 @@ fun DataCaptureScreen(
                                 fontSize = 10.sp, color = MUTED
                             )
                         }
-                    } else if (boundAutos.isNotEmpty()) {
+                    } else if (autoApplies) {
                         Text(
-                            "«Поиск» — проверить значение по справочнику и обновить столбцы: " +
-                                boundAutos.joinToString { it.title.ifBlank { RefFields.label(it.field) } },
+                            "«Поиск» — проверить значение и заполнить столбцы: " +
+                                autoFill.fields.joinToString { it.title },
                             fontSize = 10.sp, color = MUTED
                         )
                     }
@@ -978,7 +987,7 @@ fun DataCaptureScreen(
 
 private fun infoLine(): String {
     val dup = (0 until DataDraft.cols).count { DataDraft.inputDup.getOrElse(it) { false } } +
-        DataDraft.autoCols.count { it.dupCheck }
+        DataDraft.autofill.fields.count { it.dupCheck }
     val block = if (DataDraft.block > 0) "блок ${DataDraft.block}" else "без верификации"
     return "Столбцов: ${DataDraft.cols} · строк: ${DataDraft.rows.size} · " +
         "дубли: ${if (dup > 0) "вкл ($dup)" else "выкл"} · сканирование: " +
@@ -1019,35 +1028,19 @@ private fun SettingsDialog(
     val t = tick
     val scroll = rememberScrollState()
 
-    // редактор дополнительного столбца показывается внутри этого же окна,
+    // настройка автозаполнения показывается внутри этого же окна,
     // чтобы после сохранения вернуться в настройки, а не в основное окно
-    var editingAuto by remember { mutableStateOf<AutoColumn?>(null) }
-    var editingExisting by remember { mutableStateOf(false) }
-
-    val autoBeingEdited = editingAuto
-    if (autoBeingEdited != null) {
-        AutoColumnDialog(
-            initial = autoBeingEdited,
-            existing = editingExisting,
+    var editingAuto by remember { mutableStateOf(false) }
+    if (editingAuto) {
+        AutoFillDialog(
+            initial = DataDraft.autofill,
             cols = selCols,
-            onDismiss = { editingAuto = null },
-            onDelete = {
-                DataDraft.autoCols.removeAll { it.id == autoBeingEdited.id }
-                editingAuto = null
-                onChanged()
-                tick++
-            },
+            onDismiss = { editingAuto = false },
             onSave = { saved ->
-                if (editingExisting) {
-                    val first = saved.firstOrNull()
-                    if (first != null) {
-                        val idx = DataDraft.autoCols.indexOfFirst { it.id == first.id }
-                        if (idx >= 0) DataDraft.autoCols[idx] = first else DataDraft.autoCols.add(first)
-                    }
-                } else {
-                    DataDraft.autoCols.addAll(saved)
-                }
-                editingAuto = null
+                DataDraft.autofill = saved
+                DataDraft.ensure()
+                if (DataDraft.autofill.srcCol >= DataDraft.cols) DataDraft.autofill.srcCol = 0
+                editingAuto = false
                 onChanged()
                 tick++
             }
@@ -1143,54 +1136,46 @@ private fun SettingsDialog(
                         Text("Столбец ${c + 1}", fontSize = 12.sp)
                     }
                 }
-                if (DataDraft.autoCols.any { it.dupCheck }) {
+                val currentFill = DataDraft.autofill
+                if (currentFill.fields.any { it.dupCheck }) {
                     Text(
-                        "Дубли также проверяются в отмеченных столбцах автоподстановки.",
+                        "Дубли также проверяются в отмеченных столбцах автозаполнения.",
                         fontSize = 10.sp, color = MUTED
                     )
                 }
 
-                Text("Дополнительные столбцы из справочника", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                if (kit == null) {
-                    Text("Комплект не импортирован — автоподстановка работать не будет.", fontSize = 10.sp, color = DUP)
+                Text("Автозаполнение", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Одно правило на таблицу: источник данных, по каким столбцам искать " +
+                        "и какие колонки подставить.",
+                    fontSize = 10.sp, color = MUTED
+                )
+                if (!currentFill.isTableSource() && kit == null) {
+                    Text("Комплект не импортирован — справочник недоступен.", fontSize = 10.sp, color = DUP)
                 }
-                if (DataDraft.autoCols.isEmpty()) {
-                    Text("Пока нет", fontSize = 11.sp, color = MUTED)
-                }
-                DataDraft.autoCols.forEach { a ->
-                    val _u = t
+                if (!currentFill.enabled) {
+                    Text("Не настроено", fontSize = 11.sp, color = MUTED)
+                } else {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(a.title.ifBlank { "Авто" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "из столбца ${a.srcCol + 1} · поиск: ${a.searchSummary()}" +
-                                        " → ${RefFields.label(a.field)}",
-                                    fontSize = 10.sp, color = MUTED
-                                )
-                            }
-                            TextButton(onClick = {
-                                editingExisting = true
-                                editingAuto = a
-                            }) { Text("Изменить", fontSize = 10.sp) }
+                        Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                            Text(currentFill.title, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "источник: ${currentFill.sourceLabel()}" +
+                                    " · из столбца ${currentFill.srcCol + 1}" +
+                                    " · режим: ${if (currentFill.exact) "жёсткий" else "мягкий"}",
+                                fontSize = 10.sp, color = MUTED
+                            )
+                            Text(
+                                "столбцы: " + currentFill.fields.joinToString { it.title },
+                                fontSize = 10.sp, color = Color(0xFF9FD8C0)
+                            )
                         }
                     }
                 }
                 OutlinedButton(
-                    onClick = {
-                        editingExisting = false
-                        editingAuto = AutoColumn(
-                            title = "Авто ${DataDraft.autoCols.size + 1}",
-                            // по умолчанию — столбцы и режим поиска из настроек приложения
-                            searchFields = Util.searchColumns(context),
-                            exact = Util.isHardSearch(context),
-                        )
-                    },
+                    onClick = { editingAuto = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) { Text("+ Добавить столбец", fontSize = 11.sp) }
+                ) { Text(if (currentFill.enabled) "Изменить автозаполнение" else "+ Настроить автозаполнение", fontSize = 11.sp) }
 
                 Text("Шаблоны настроек", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text(
@@ -1288,7 +1273,7 @@ private fun SettingsDialog(
                     )
                     Text(
                         "Сохранятся: ${columnNames.joinToString(", ")}, флажки дублей, " +
-                            "${DataDraft.autoCols.size} доп. столбц(ов), режим сканирования и блок.",
+                            "${DataDraft.autofill.fields.size} столбц(ов) автозаполнения, режим сканирования и блок.",
                         fontSize = 10.sp, color = MUTED
                     )
                     if (tplName.isBlank()) {
@@ -1306,7 +1291,7 @@ private fun SettingsDialog(
                             cols = selCols,
                             titles = titles.toList(),
                             dup = dupFlags.toList(),
-                            autos = DataDraft.autoCols.toList(),
+                            autofill = DataDraft.autofill,
                             sequential = DataDraft.sequential,
                             block = DataDraft.block,
                         )
@@ -1320,48 +1305,110 @@ private fun SettingsDialog(
     }
 }
 
-// ------------------------------------------------------------------ автостолбец
+// ------------------------------------------------------------------ автозаполнение
 
 /**
- * Правило автоподстановки столбца: чем искать (столбец ввода), по каким столбцам
- * справочника и в каком порядке (жёстко/мягко) и что подставлять в таблицу.
- * Для нового правила можно выбрать сразу несколько полей — появятся отдельные столбцы.
+ * Настройка автозаполнения таблицы: одно правило на таблицу.
+ *
+ * Название и ведущий префикс → где искать (справочник АПК либо файл Excel/CSV:
+ * лист, строка названий колонок) → по каким колонкам и в каком порядке искать
+ * (жёсткий/мягкий режим) → какие колонки подставить (название = префикс + колонка,
+ * дубли проверяются по каждому столбцу отдельно).
  */
 @Composable
-private fun AutoColumnDialog(
-    initial: AutoColumn,
-    existing: Boolean,
+private fun AutoFillDialog(
+    initial: AutoFill,
     cols: Int,
     onDismiss: () -> Unit,
-    onDelete: () -> Unit,
-    onSave: (List<AutoColumn>) -> Unit,
+    onSave: (AutoFill) -> Unit,
 ) {
-    var title by remember(initial.id) { mutableStateOf(initial.title) }
-    var src by remember(initial.id) { mutableStateOf(initial.srcCol) }
-    var searchFields by remember(initial.id) { mutableStateOf(initial.searchFields) }
-    var exact by remember(initial.id) { mutableStateOf(initial.exact) }
-    var fields by remember(initial.id) { mutableStateOf(listOf(initial.field)) }
-    var dup by remember(initial.id) { mutableStateOf(initial.dupCheck) }
+    val context = LocalContext.current
+    var title by remember { mutableStateOf(initial.title) }
+    var prefix by remember { mutableStateOf(initial.prefix) }
+    var src by remember { mutableStateOf(initial.srcCol) }
+    var source by remember { mutableStateOf(initial.source) }
+    var uri by remember { mutableStateOf(initial.uri) }
+    var fileName by remember { mutableStateOf(initial.fileName) }
+    var sheet by remember { mutableStateOf(initial.sheet) }
+    var headerRow by remember { mutableStateOf(initial.headerRow.toString()) }
+    var searchColumns by remember { mutableStateOf(initial.searchColumns) }
+    var exact by remember { mutableStateOf(initial.exact) }
+    var fields by remember { mutableStateOf(initial.fields) }
+    var loaded by remember { mutableStateOf<AutoFillSource.Table?>(null) }
+    var sheets by remember { mutableStateOf<List<String>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
+
+    val headerNum = headerRow.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+    // читаем выбранный файл, чтобы показать реальные колонки и листы
+    LaunchedEffect(source, uri, sheet, headerNum) {
+        if (source == AutoFill.SOURCE_TABLE && uri.isNotBlank()) {
+            // файл мог измениться — при настройке читаем заново
+            AutoFillSource.clearCache()
+            val probe = AutoFill(
+                source = source, uri = uri, fileName = fileName,
+                sheet = sheet, headerRow = headerNum,
+            )
+            loaded = AutoFillSource.load(context, probe)
+            error = if (loaded == null) "Не удалось прочитать файл" else null
+            sheets = if (fileName.lowercase().endsWith(".xlsx")) AutoFillSource.sheetNames(context, uri)
+            else emptyList()
+        } else {
+            loaded = null
+            sheets = emptyList()
+            error = null
+        }
+    }
+
+    val columns = if (source == AutoFill.SOURCE_TABLE) loaded?.headers.orEmpty()
+    else RefFields.list.map { it.first }
+    val labelOf: (String) -> String = { key ->
+        if (source == AutoFill.SOURCE_TABLE) key else RefFields.label(key)
+    }
+
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { picked ->
+        if (picked != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    picked, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            uri = picked.toString()
+            fileName = documentName(context, picked)
+            sheet = ""
+            searchColumns = emptyList()
+            fields = emptyList()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing) "Столбец автоподстановки" else "Новый столбец") },
+        title = { Text("Автозаполнение таблицы") },
         text = {
             Column {
                 Column(
-                    Modifier.heightIn(max = 460.dp).verticalScroll(scroll),
+                    Modifier.heightIn(max = 470.dp).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Название столбца") },
+                    label = { Text("Название автозаполнения") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = prefix,
+                    onValueChange = { prefix = it },
+                    label = { Text("Ведущий префикс (необязательно)") },
+                    placeholder = { Text("например «Прайс: »") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // 1. откуда берём значение
                 Text("1. Значение какого столбца искать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (c in 0 until cols.coerceIn(1, DataDraft.MAX_COLS)) {
@@ -1373,22 +1420,77 @@ private fun AutoColumnDialog(
                     }
                 }
 
-                // 2. по каким столбцам справочника и в каком порядке
-                Text("2. По каким столбцам справочника и в каком порядке", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("2. Где искать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = source == AutoFill.SOURCE_REFERENCE,
+                        onClick = { source = AutoFill.SOURCE_REFERENCE }
+                    )
+                    Text("Справочник АПК", fontSize = 12.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = source == AutoFill.SOURCE_TABLE,
+                        onClick = { source = AutoFill.SOURCE_TABLE }
+                    )
+                    Text("Таблица Excel / CSV", fontSize = 12.sp)
+                }
+                if (source == AutoFill.SOURCE_TABLE) {
+                    OutlinedButton(
+                        onClick = {
+                            filePicker.launch(
+                                arrayOf(
+                                    "text/csv", "text/comma-separated-values",
+                                    "application/vnd.ms-excel",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "*/*",
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) { Text(if (fileName.isBlank()) "Выбрать файл…" else "Сменить файл…", fontSize = 11.sp) }
+                    if (fileName.isNotBlank()) Text(fileName, fontSize = 11.sp, color = OK)
+                    if (sheets.isNotEmpty()) {
+                        Text("Лист", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            sheets.forEach { name ->
+                                SearchChip(selected = sheet == name, text = name) { sheet = name }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = headerRow,
+                        onValueChange = { headerRow = it.filter { ch -> ch.isDigit() }.take(4) },
+                        label = { Text("Строка с названиями колонок") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    when {
+                        error != null -> Text(error!!, fontSize = 10.sp, color = DUP)
+                        loaded != null -> Text(
+                            "колонок: ${loaded!!.headers.size} · записей: ${loaded!!.rows.size}",
+                            fontSize = 10.sp, color = OK
+                        )
+                        else -> Text("Файл не выбран", fontSize = 10.sp, color = MUTED)
+                    }
+                }
+
+                Text("3. По каким столбцам и в каком порядке искать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Тап включает столбец; порядок включения = порядок поиска (до 3).",
+                    "Тап включает столбец; порядок включения = порядок поиска (до 5).",
                     fontSize = 10.sp, color = MUTED
                 )
-                RefFields.list.forEach { (key, label) ->
-                    val index = searchFields.indexOf(key)
+                columns.forEach { key ->
+                    val index = searchColumns.indexOf(key)
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            searchFields = ru.kovtun.salemaker.data.SearchColumns.toggleField(searchFields, key)
+                            searchColumns = AutoFill.toggleSearch(searchColumns, key)
                         },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(checked = index >= 0, onCheckedChange = null)
-                        Text(label, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(labelOf(key), fontSize = 12.sp, modifier = Modifier.weight(1f))
                         if (index >= 0) Text("${index + 1}-й", fontSize = 10.sp, color = OK)
                     }
                 }
@@ -1396,45 +1498,44 @@ private fun AutoColumnDialog(
                     Checkbox(checked = exact, onCheckedChange = { exact = it })
                     Text("Жёсткий поиск (только полное совпадение)", fontSize = 12.sp)
                 }
+
+                Text("4. Что подставить в таблицу", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Мягкий — сначала точное совпадение, затем вхождение части значения, " +
-                        "как в окнах поиска по справочнику.",
+                    "Название столбца = префикс + название колонки источника. " +
+                        "Дубли проверяются по каждому столбцу отдельно.",
                     fontSize = 10.sp, color = MUTED
                 )
-
-                // 3. что подставляем в таблицу
-                Text("3. Что подставить в таблицу", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                if (existing) {
-                    RefFields.list.forEach { (key, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { fields = listOf(key) },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(selected = fields.firstOrNull() == key, onClick = { fields = listOf(key) })
-                            Text(label, fontSize = 12.sp)
-                        }
-                    }
-                } else {
-                    Text(
-                        "Отметьте поля справочника — для каждого появится свой столбец.",
-                        fontSize = 10.sp, color = MUTED
-                    )
-                    RefFields.list.forEach { (key, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                fields = if (key in fields) fields - key else fields + key
-                            },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = key in fields, onCheckedChange = null)
-                            Text(label, fontSize = 12.sp)
+                columns.forEach { key ->
+                    val field = fields.firstOrNull { it.key == key }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = field != null,
+                            onCheckedChange = { on ->
+                                fields = if (on) fields + AutoField(key, prefix + labelOf(key))
+                                else fields.filter { it.key != key }
+                            }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(prefix + labelOf(key), fontSize = 12.sp)
+                            if (field != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = field.dupCheck,
+                                        onCheckedChange = { on ->
+                                            fields = fields.map {
+                                                if (it.key == key) it.copy(dupCheck = on) else it
+                                            }
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text("проверять дубли", fontSize = 10.sp, color = MUTED)
+                                }
+                            }
                         }
                     }
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = dup, onCheckedChange = { dup = it })
-                    Text("Проверять дублирование значений", fontSize = 12.sp)
+                if (columns.isEmpty()) {
+                    Text("Сначала выберите файл — колонки появятся здесь", fontSize = 10.sp, color = MUTED)
                 }
                 }
                 ScrollHint(scroll)
@@ -1442,35 +1543,51 @@ private fun AutoColumnDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = searchFields.isNotEmpty() && fields.isNotEmpty(),
+                enabled = fields.isNotEmpty() && searchColumns.isNotEmpty(),
                 onClick = {
-                    val base = title.trim()
-                    val srcCol = src.coerceIn(0, cols.coerceIn(1, DataDraft.MAX_COLS) - 1)
-                    val list = fields.map { f ->
-                        AutoColumn(
-                            id = if (existing) initial.id else java.util.UUID.randomUUID().toString(),
-                            title = if (fields.size == 1) base.ifBlank { RefFields.label(f) }
-                            else RefFields.label(f),
-                            srcCol = srcCol,
-                            searchFields = searchFields,
+                    onSave(
+                        AutoFill(
+                            title = title.trim().ifBlank { "Автозаполнение" },
+                            prefix = prefix,
+                            srcCol = src.coerceIn(0, cols.coerceIn(1, DataDraft.MAX_COLS) - 1),
+                            source = source,
+                            uri = uri,
+                            fileName = fileName,
+                            sheet = sheet,
+                            headerRow = headerNum,
+                            // порядок колонок сохраняем как включённый, затем названия столбцов
+                            searchColumns = searchColumns,
                             exact = exact,
-                            field = f,
-                            dupCheck = dup,
+                            fields = fields.map { it.copy(title = prefix + labelOf(it.key)) },
                         )
-                    }
-                    onSave(list)
+                    )
                 }
-            ) { Text(if (existing) "Сохранить" else "Добавить") }
+            ) { Text("Сохранить") }
         },
         dismissButton = {
             Row {
-                if (existing) {
-                    TextButton(onClick = onDelete) { Text("Удалить", color = DUP, fontSize = 12.sp) }
-                }
+                TextButton(onClick = {
+                    onSave(AutoFill())
+                }) { Text("Сбросить", color = DUP, fontSize = 12.sp) }
                 TextButton(onClick = onDismiss) { Text("Отмена", fontSize = 12.sp) }
             }
         }
     )
+}
+
+/** Имя выбранного документа для подписи в настройках. */
+private fun documentName(context: android.content.Context, uri: android.net.Uri): String {
+    runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val name = c.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+    }
+    return uri.lastPathSegment ?: "таблица"
 }
 // ------------------------------------------------------------------ ячейки
 

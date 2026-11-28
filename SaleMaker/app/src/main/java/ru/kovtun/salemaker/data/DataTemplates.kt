@@ -3,7 +3,6 @@ package ru.kovtun.salemaker.data
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
-import ru.kovtun.salemaker.AutoColumn
 import ru.kovtun.salemaker.DataDraft
 import java.util.UUID
 
@@ -22,7 +21,7 @@ object DataTemplates {
         val id: String,
         val name: String,
         val cols: Int,
-        val autos: Int,
+        val autoFields: Int,
         val updatedAt: Long,
         val titles: List<String> = emptyList(),
     ) {
@@ -31,7 +30,7 @@ object DataTemplates {
             val names = (0 until cols).map { i ->
                 titles.getOrNull(i)?.trim().orEmpty().ifBlank { "Столбец ${i + 1}" }
             }
-            val auto = if (autos > 0) " · доп. столбцов: $autos" else ""
+            val auto = if (autoFields > 0) " · автозаполнение: $autoFields столбц(ов)" else ""
             return names.joinToString(", ") + auto
         }
     }
@@ -52,7 +51,8 @@ object DataTemplates {
                         id = o.optString("id"),
                         name = o.optString("name"),
                         cols = o.optInt("cols", 1),
-                        autos = o.optJSONArray("autos")?.length() ?: 0,
+                        autoFields = o.optJSONObject("autofill")?.optJSONArray("fields")?.length()
+                            ?: o.optJSONArray("autos")?.length() ?: 0,
                         updatedAt = o.optLong("updated", 0),
                         titles = titles,
                     )
@@ -87,7 +87,7 @@ object DataTemplates {
         cols: Int,
         titles: List<String>,
         dup: List<Boolean>,
-        autos: List<AutoColumn>,
+        autofill: AutoFill,
         sequential: Boolean,
         block: Int,
     ): Entry {
@@ -95,8 +95,7 @@ object DataTemplates {
         val items = read(context).filter { it.optString("name") != clean }.toMutableList()
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val autosArr = JSONArray()
-        autos.forEach { a -> autosArr.put(a.toJson()) }
+
         items.add(
             JSONObject().apply {
                 put("id", id)
@@ -104,14 +103,14 @@ object DataTemplates {
                 put("cols", cols)
                 put("titles", JSONArray(titles))
                 put("dup", JSONArray(dup))
-                put("autos", autosArr)
+                put("autofill", autofill.toJson())
                 put("seq", sequential)
                 put("block", block)
                 put("updated", now)
             }
         )
         write(context, items)
-        return Entry(id, clean, cols, autos.size, now, titles)
+        return Entry(id, clean, cols, autofill.fields.size, now, titles)
     }
 
     fun delete(context: Context, id: String) {
@@ -135,14 +134,9 @@ object DataTemplates {
                 DataDraft.inputDup[i] = dup.optBoolean(i)
             }
 
-            DataDraft.autoCols.clear()
-            val autos = item.optJSONArray("autos") ?: JSONArray()
-            for (i in 0 until autos.length()) {
-                val a = autos.optJSONObject(i) ?: continue
-                val col = AutoColumn.fromJson(a)
-                col.srcCol = col.srcCol.coerceIn(0, DataDraft.cols - 1)
-                DataDraft.autoCols.add(col)
-            }
+            DataDraft.autofill = item.optJSONObject("autofill")?.let { AutoFill.fromJson(it) }
+                ?: AutoFill.fromLegacyAutos(item.optJSONArray("autos") ?: JSONArray())
+            DataDraft.autofill.srcCol = DataDraft.autofill.srcCol.coerceIn(0, DataDraft.cols - 1)
             DataDraft.sequential = item.optBoolean("seq", true)
             DataDraft.block = item.optInt("block", 0).coerceAtLeast(0)
             DataDraft.updatedAt = System.currentTimeMillis()

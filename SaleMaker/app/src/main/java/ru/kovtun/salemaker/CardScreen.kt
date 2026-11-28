@@ -240,7 +240,6 @@ fun CardScreen(
         cascadeHint = buildString {
             append("Применён шаблон «${t.name}»")
             if (t.condition.isNotBlank()) append(" · состояние: ${t.condition}")
-            if (rec.price.isNotBlank()) append(" · цена: ${rec.price}")
         }
         tick++
     }
@@ -259,8 +258,8 @@ fun CardScreen(
     }
 
     /**
-     * Модель без вендора: состояние и цена подставляются по прайсу.
-     * Цена не редактируется — она всегда следует за связкой.
+     * Модель выбрана: состояние подставляется только если в прайсе оно одно,
+     * иначе предлагаем выбрать из доступных. Цена всегда следует за связкой.
      */
     fun applyPriceOnly(model: String) {
         val vendor = rec.checklist["manufacturer"].orEmpty()
@@ -269,18 +268,28 @@ fun CardScreen(
             rec = rec.copy(condition = "")
         }
         val conds = store.conditions(vendor, model)
-        if (rec.condition.isBlank() && conds.isNotEmpty()) rec = rec.copy(condition = conds.first())
-        syncPrice()
-        cascadeHint = when {
-            rec.price.isNotBlank() -> "Цена из справочника: ${rec.price}"
-            vendor.isNotBlank() && model.isNotBlank() -> "В прайсе нет цены для этой связки"
-            else -> ""
+        val auto = ru.kovtun.salemaker.data.CardLink.autoCondition(conds)
+        when {
+            auto != null -> {
+                rec = rec.copy(condition = auto)
+                cascadeHint = ""
+            }
+            ru.kovtun.salemaker.data.CardLink.needChoice(conds) -> {
+                // несколько состояний — не угадываем, предлагаем выбрать
+                rec = rec.copy(condition = "")
+                picker = "condition"
+                cascadeHint = "Доступно состояний: ${conds.size} — выберите нужное"
+            }
+            else -> cascadeHint = "В прайсе нет состояний для этой связки"
         }
+        syncPrice()
         tick++
     }
 
     fun applyModel(model: String) {
         rec.checklist["model"] = model
+        // состояние относится к прежней модели: выбираем заново (или подставится единственное)
+        rec = rec.copy(condition = "")
         val typeNorm = { v: String -> v.trim().lowercase().replace('ё', 'е') }
         val tpl = store.modelTemplate(model)?.takeIf {
             (rec.type.isBlank() || typeNorm(it.type) == typeNorm(rec.type)) &&
@@ -372,25 +381,29 @@ fun CardScreen(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = { picker = "condition" },
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        OutlinedButton(
+                            onClick = { picker = "condition" },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                rec.condition.ifBlank { "Состояние" }, fontSize = 11.sp,
+                                color = if (rec.condition.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                            )
+                        }
+                        // цена не редактируется: вычисляется по связке из прайса
                         Text(
-                            rec.condition.ifBlank { "Состояние" }, fontSize = 11.sp,
-                            color = if (rec.condition.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                            if (rec.price.isNotBlank()) "Цена из прайса: ${rec.price}"
+                            else if (linkComplete) "В прайсе нет цены"
+                            else "Цена: —",
+                            fontSize = 11.sp,
+                            color = if (rec.price.isNotBlank()) Color(0xFF7CFFC4) else Color(0xFF8FA6C4),
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    // цена не редактируется: вычисляется по связке из прайса
-                    Text(
-                        when {
-                            rec.price.isNotBlank() -> "Цена из прайса: ${rec.price}"
-                            linkComplete -> "В прайсе нет цены для этой связки"
-                            else -> "Цена появится после выбора вендора, модели и состояния"
-                        },
-                        fontSize = 12.sp,
-                        color = if (rec.price.isNotBlank()) Color(0xFF7CFFC4) else Color(0xFF8FA6C4)
-                    )
                     if (!linkComplete) {
                         Text(
                             "Связка не заполнена — карточка будет считаться неполной",
@@ -477,7 +490,10 @@ fun CardScreen(
                     }
                 ) { Text(if (cameraFacing == 1) "Камера: фронт" else "Камера: тыл", fontSize = 10.sp) }
             }
-            val slots = config?.photoSlots ?: emptyList()
+            // слоты и подсказки берём из выбранного чек-листа, если он их задаёт
+            val checklistSlots = checklist?.photoSlots.orEmpty()
+            val slots = if (checklistSlots.isNotEmpty()) checklistSlots
+            else config?.photoSlots ?: emptyList()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 slots.chunked(3).forEach { rowSlots ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -503,9 +519,16 @@ fun CardScreen(
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text("${slot.slot}", fontWeight = FontWeight.Bold, color = color)
                                     Text(
-                                        if (photo != null) "${Util.humanBytes(photo.size)} · нажмите"
-                                        else (if (required) "обязательно" else "нет"),
-                                        fontSize = 10.sp, color = color
+                                        when {
+                                            photo != null -> "${Util.humanBytes(photo.size)} · нажмите"
+                                            // подсказка из photo_slots выбранного чек-листа
+                                            slot.hint.isNotBlank() -> slot.hint
+                                            required -> "обязательно"
+                                            else -> "нет"
+                                        },
+                                        fontSize = 9.sp, color = color,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        maxLines = 2
                                     )
                                 }
                             }
@@ -661,22 +684,27 @@ fun CardScreen(
                                             cascadeHint = notes.joinToString("\n").ifBlank {
                                                 "Вендор изменён — связка перепроверена"
                                             }
+                                            picker = null
                                         }
                                         "model" -> {
                                             if (value.startsWith("★ ")) {
                                                 ru.kovtun.salemaker.data.Templates.list(context)
                                                     .firstOrNull { it.name == value.removePrefix("★ ") }
                                                     ?.let { applySavedTemplate(it) }
+                                                picker = null
                                             } else {
                                                 applyModel(value)
+                                                // если у модели несколько состояний, applyModel уже
+                                                // открыл окно выбора — его нельзя закрывать
+                                                if (picker != "condition") picker = null
                                             }
                                         }
                                         else -> {
                                             rec = rec.copy(condition = value)
                                             syncPrice()
+                                            picker = null
                                         }
                                     }
-                                    picker = null
                                     tick++
                                 }.padding(vertical = 10.dp)
                             ) { Text(value, fontSize = 14.sp) }

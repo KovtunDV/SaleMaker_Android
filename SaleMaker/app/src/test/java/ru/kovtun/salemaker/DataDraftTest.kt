@@ -111,13 +111,16 @@ class DataDraftTest {
     @Test
     fun `очистка сохраняет настройки столбцов`() {
         DataDraft.inputDup[0] = true
-        DataDraft.autoCols.add(AutoColumn(title = "Тип", srcCol = 0, field = "type"))
+        DataDraft.autofill = ru.kovtun.salemaker.data.AutoFill(
+            srcCol = 0,
+            fields = listOf(ru.kovtun.salemaker.data.AutoField("type", "Тип")),
+        )
         fill("A", "B"); DataDraft.commitDraft(false)
         DataDraft.clearAll()
         assertEquals(0, DataDraft.rows.size)
         assertEquals(2, DataDraft.cols)
         assertTrue(DataDraft.inputDup[0])
-        assertEquals(1, DataDraft.autoCols.size)
+        assertEquals(1, DataDraft.autofill.fields.size)
     }
 
     @Test
@@ -163,7 +166,7 @@ class DataDraftTest {
         assertEquals("Столбец 1", DataDraft.colTitle(0))
         DataDraft.colTitles[0] = "Серийный номер"
         assertEquals("Серийный номер", DataDraft.colTitle(0))
-        assertTrue(DataDraft.csvText { _, _ -> "" }.contains("\"Серийный номер\""))
+        assertTrue(DataDraft.csvText { emptyList() }.contains("\"Серийный номер\""))
     }
 
     @Test
@@ -179,8 +182,11 @@ class DataDraftTest {
     fun `csv содержит заголовки и строки в хронологическом порядке`() {
         fill("A", "B"); DataDraft.commitDraft(false)
         fill("C", "D"); DataDraft.commitDraft(false)
-        DataDraft.autoCols.add(AutoColumn(title = "Поле", srcCol = 0, field = "name"))
-        val csv = DataDraft.csvText { _, _ -> "auto" }
+        DataDraft.autofill = ru.kovtun.salemaker.data.AutoFill(
+            srcCol = 0,
+            fields = listOf(ru.kovtun.salemaker.data.AutoField("name", "Поле")),
+        )
+        val csv = DataDraft.csvText { listOf("auto") }
         val lines = csv.removePrefix("\ufeff").trim().split("\r\n")
         assertEquals("\"Столбец 1\";\"Столбец 2\";\"Поле\"", lines[0])
         assertEquals("\"A\";\"B\";\"auto\"", lines[1])

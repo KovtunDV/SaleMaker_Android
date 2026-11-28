@@ -37,6 +37,8 @@ object ConfigParser {
         val startColumn: Int,
         val aliases: List<String>,
         val fields: List<Field>,
+        /** Слоты фото этого чек-листа — подсказки на пустых кнопках (могут отличаться по типам). */
+        val photoSlots: List<PhotoSlot> = emptyList(),
     )
 
     data class PhotoSlot(
@@ -148,6 +150,15 @@ object ConfigParser {
                 startColumn = startColumnOf(m["checklist_start_column"]),
                 aliases = strings(m["aliases"]),
                 fields = fields,
+                photoSlots = list(m["photo_slots"]).mapNotNull { s ->
+                    val sm = map(s) ?: return@mapNotNull null
+                    PhotoSlot(
+                        slot = int(sm["slot"]) ?: return@mapNotNull null,
+                        excelColumn = str(sm["excel_column"]) ?: "",
+                        required = bool(sm["required"]) ?: false,
+                        hint = str(sm["hint"]) ?: "",
+                    )
+                },
             )
         }
 

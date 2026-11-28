@@ -33,66 +33,128 @@ object XlsxReader {
         return sb.toString()
     }
 
-    /** Читает лист: onRow(номер строки с 1, значения по индексам колонок). */
-    fun read(file: File, onRow: (Int, Map<Int, String>) -> Unit) {
+    /** Имена листов книги в порядке следования (для выбора листа в автозаполнении). */
+    fun sheetNames(file: File): List<String> = sheetEntries(file).map { it.first }
+
+    private fun sheetEntries(file: File): List<Pair<String, String>> {
         ZipFile(file).use { zip ->
-            val shared = readSharedStrings(zip)
-            val sheet = zip.getEntry("xl/worksheets/sheet1.xml") ?: return
-            zip.getInputStream(sheet).use { input ->
-                val parser = Xml.newPullParser()
-                parser.setInput(input, "UTF-8")
-                var rowNum = 0
-                var cellCol = -1
-                var cellType: String? = null
-                val row = HashMap<Int, String>()
-                var text = StringBuilder()
-                var inCell = false
-                var inValue = false
-                var inInline = false
-
-                while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                    when (parser.eventType) {
-                        XmlPullParser.START_TAG -> when (parser.name) {
-                            "row" -> {
-                                rowNum = parser.getAttributeValue(null, "r")?.toIntOrNull() ?: (rowNum + 1)
-                                row.clear()
-                            }
-                            "c" -> {
-                                val ref = parser.getAttributeValue(null, "r") ?: ""
-                                cellCol = columnIndex(ref)
-                                cellType = parser.getAttributeValue(null, "t")
-                                text = StringBuilder()
-                            }
-                            "v" -> inValue = true
-                            "is" -> inInline = true
-                            "t" -> if (inInline) inValue = true
+            val rels = HashMap<String, String>()
+            zip.getEntry("xl/_rels/workbook.xml.rels")?.let { entry ->
+                zip.getInputStream(entry).use { input ->
+                    val parser = Xml.newPullParser()
+                    parser.setInput(input, "UTF-8")
+                    while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                        if (parser.eventType == XmlPullParser.START_TAG && parser.name == "Relationship") {
+                            val id = parser.getAttributeValue(null, "Id")
+                            val target = parser.getAttributeValue(null, "Target")
+                            if (id != null && target != null) rels[id] = target
                         }
-
-                        XmlPullParser.TEXT -> if (inValue) text.append(parser.text)
-
-                        XmlPullParser.END_TAG -> when (parser.name) {
-                            "v" -> inValue = false
-                            "t" -> if (inInline) inValue = false
-                            "is" -> inInline = false
-                            "c" -> {
-                                if (cellCol >= 0) {
-                                    val raw = text.toString()
-                                    val value = when (cellType) {
-                                        "s" -> shared.getOrNull(raw.toIntOrNull() ?: -1) ?: ""
-                                        // ячейка-дата в ISO: 2026-11-01T00:00:00 → «2026-11-01» как текст
-                                        "d" -> raw.substringBefore('T')
-                                        else -> raw
-                                    }
-                                    if (value.isNotBlank()) row[cellCol] = value.trim()
-                                }
-                                inCell = false
-                            }
-                            "row" -> onRow(rowNum, HashMap(row))
-                        }
+                        parser.next()
                     }
-                    parser.next()
                 }
             }
+            val out = ArrayList<Pair<String, String>>()
+            zip.getEntry("xl/workbook.xml")?.let { entry ->
+                zip.getInputStream(entry).use { input ->
+                    val parser = Xml.newPullParser()
+                    parser.setInput(input, "UTF-8")
+                    var relNs = ""
+                    while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                        if (parser.eventType == XmlPullParser.START_TAG && parser.name == "sheet") {
+                            val name = parser.getAttributeValue(null, "name").orEmpty()
+                            var rid = ""
+                            for (i in 0 until parser.attributeCount) {
+                                if (parser.getAttributeName(i).startsWith("id")) {
+                                    rid = parser.getAttributeValue(i).orEmpty(); relNs = parser.getAttributeNamespace(i).orEmpty()
+                                }
+                            }
+                            val target = rels[rid] ?: "worksheets/sheet1.xml"
+                            out.add(name to "xl/" + target.trimStart('/'))
+                        }
+                        parser.next()
+                    }
+                }
+            }
+            return out
+        }
+    }
+
+    /** Читает лист по имени (null/пусто — первый лист): onRow(номер строки с 1, значения по индексам колонок). */
+    fun read(file: File, sheetName: String?, onRow: (Int, Map<Int, String>) -> Unit) {
+        val entryName = sheetName?.takeIf { it.isNotBlank() }?.let { name ->
+            sheetEntries(file).firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
+        } ?: "xl/worksheets/sheet1.xml"
+        ZipFile(file).use { zip ->
+            val shared = readSharedStrings(zip)
+            val sheet = zip.getEntry(entryName) ?: zip.getEntry("xl/worksheets/sheet1.xml") ?: return
+            zip.getInputStream(sheet).use { input ->
+                parseSheet(input, shared, onRow)
+            }
+        }
+    }
+
+    /** Читает лист: onRow(номер строки с 1, значения по индексам колонок). */
+    fun read(file: File, onRow: (Int, Map<Int, String>) -> Unit) {
+        read(file, null, onRow)
+    }
+
+    private fun parseSheet(
+        input: InputStream,
+        shared: List<String>,
+        onRow: (Int, Map<Int, String>) -> Unit,
+    ) {
+        val parser = Xml.newPullParser()
+        parser.setInput(input, "UTF-8")
+        var rowNum = 0
+        var cellCol = -1
+        var cellType: String? = null
+        val row = HashMap<Int, String>()
+        var text = StringBuilder()
+        var inCell = false
+        var inValue = false
+        var inInline = false
+
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            when (parser.eventType) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "row" -> {
+                        rowNum = parser.getAttributeValue(null, "r")?.toIntOrNull() ?: (rowNum + 1)
+                        row.clear()
+                    }
+                    "c" -> {
+                        val ref = parser.getAttributeValue(null, "r") ?: ""
+                        cellCol = columnIndex(ref)
+                        cellType = parser.getAttributeValue(null, "t")
+                        text = StringBuilder()
+                    }
+                    "v" -> inValue = true
+                    "is" -> inInline = true
+                    "t" -> if (inInline) inValue = true
+                }
+
+                XmlPullParser.TEXT -> if (inValue) text.append(parser.text)
+
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "v" -> inValue = false
+                    "t" -> if (inInline) inValue = false
+                    "is" -> inInline = false
+                    "c" -> {
+                        if (cellCol >= 0) {
+                            val raw = text.toString()
+                            val value = when (cellType) {
+                                "s" -> shared.getOrNull(raw.toIntOrNull() ?: -1) ?: ""
+                                // ячейка-дата в ISO: 2026-11-01T00:00:00 → «2026-11-01» как текст
+                                "d" -> raw.substringBefore('T')
+                                else -> raw
+                            }
+                            if (value.isNotBlank()) row[cellCol] = value.trim()
+                        }
+                        inCell = false
+                    }
+                    "row" -> onRow(rowNum, HashMap(row))
+                }
+            }
+            parser.next()
         }
     }
 

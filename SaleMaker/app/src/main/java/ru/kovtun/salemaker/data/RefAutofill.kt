@@ -1,6 +1,6 @@
 package ru.kovtun.salemaker.data
 
-import ru.kovtun.salemaker.AutoColumn
+import android.content.Context
 
 /** Поля справочника, доступные для автоподстановки в таблицу «Сбор данных». */
 object RefFields {
@@ -32,20 +32,39 @@ object RefFields {
         "act" -> row.act
         else -> ""
     }
+
+    /** Строка справочника как запись «колонка → значение» — единый вид с загруженной таблицей. */
+    fun rowMap(row: RefRow): Map<String, String> = linkedMapOf(
+        "serial" to row.serial,
+        "pp" to row.pp,
+        "type" to row.type,
+        "name" to row.name,
+        "inv" to row.inv,
+        "cost" to row.cost,
+        "date" to row.date,
+        "place" to row.place,
+        "os" to row.os,
+        "act" to row.act,
+    )
 }
 
 /**
- * Совпадение значения источника с карточкой справочника по правилу поиска.
+ * Совпадение значения источника с записью источника по правилу поиска.
  * Вынесено отдельно, чтобы правила «жёстко/мягко» проверялись одинаково и были покрыты тестами.
  */
 object AutoMatch {
 
-    /** Совпадает ли значение [src] с одним из столбцов поиска карточки [row]. */
-    fun accepts(row: RefRow, searchFields: List<String>, src: String, exact: Boolean): Boolean {
+    /** Совпадает ли [src] с одной из колонок поиска записи [row]. */
+    fun accepts(
+        searchColumns: List<String>,
+        row: Map<String, String>,
+        src: String,
+        exact: Boolean,
+    ): Boolean {
         val value = src.trim()
         if (value.isEmpty()) return false
-        return searchFields.any { field ->
-            val cell = RefFields.value(row, field).trim()
+        return searchColumns.any { column ->
+            val cell = row[column].orEmpty().trim()
             if (cell.isEmpty()) false
             else if (exact) cell.equals(value, ignoreCase = true)
             else cell.contains(value, ignoreCase = true)
@@ -54,74 +73,91 @@ object AutoMatch {
 }
 
 /**
- * Автоподстановка значений из справочника активного комплекта по правилу столбца
- * ([AutoColumn]): ищем значение входного столбца в справочнике по настроенным столбцам
- * в заданном порядке, жёстко или мягко.
+ * Автоподстановка значений в таблицу «Сбор данных» по правилу [AutoFill].
  *
- * Если подстановка неоднозначна (найдено несколько карточек), ручной поиск возвращает
- * все карточки — пользователь выбирает нужную ([pick]); выбранная карточка действует
- * для всех столбцов с тем же столбцом-источником, пока значение в источнике не изменится.
+ * Источник — справочник комплекта либо загруженный файл Excel/CSV (лист, строка заголовков).
+ * Ищем значение входного столбца по колонкам [AutoFill.searchColumns] в заданном порядке,
+ * жёстко или мягко. Подставляем выбранные колонки в столбцы таблицы.
  *
- * Результаты кешируются: на каждый уникальный набор «столбец + правило + текст» — один запрос.
+ * Если поиск неоднозначен (несколько записей), ручной поиск возвращает все — пользователь
+ * выбирает нужную ([pick]); выбор действует, пока значение в источнике не изменилось.
+ * Результаты кешируются: на каждый уникальный набор «правило + колонка + текст» — один запрос.
  */
 class RefAutofill(private val store: Store, private val kitId: String?) {
 
     private val cache = HashMap<String, String>()
 
-    /** Ручной выбор карточки: ключ — индекс входного столбца. */
-    private val picked = HashMap<Int, RefRow>()
+    /** Выбранная вручную запись и значение источника, при котором сделан выбор. */
+    private var pickedRow: Map<String, String>? = null
+    private var pickedSource: String = ""
 
     fun clear() {
         cache.clear()
-        picked.clear()
+        pickedRow = null
+        pickedSource = ""
     }
 
-    /** Все карточки, найденные по правилу столбца для значения [source]. */
-    fun matches(auto: AutoColumn, source: String): List<RefRow> {
+    /** Загруженная таблица источника (для формы настроек и таблицы). */
+    fun table(context: Context, fill: AutoFill): AutoFillSource.Table? =
+        if (fill.isTableSource()) AutoFillSource.load(context, fill) else null
+
+    /** Колонки источника: поля справочника или заголовки загруженной таблицы. */
+    fun columns(context: Context, fill: AutoFill): List<String> =
+        if (fill.isTableSource()) table(context, fill)?.headers.orEmpty()
+        else RefFields.list.map { it.first }
+
+    /** Подпись колонки для интерфейса. */
+    fun columnLabel(fill: AutoFill, key: String): String =
+        if (fill.isTableSource()) key else RefFields.label(key)
+
+    /** Все записи источника, подходящие под правило. */
+    fun matches(context: Context, fill: AutoFill, source: String): List<Map<String, String>> {
         val src = source.trim()
-        val kit = kitId ?: return emptyList()
-        if (src.isEmpty() || kit.isBlank()) return emptyList()
-        return runCatching {
-            store.findReferenceMulti(kit, src, auto.searchFields, exactOnly = auto.exact)
-        }.getOrDefault(emptyList())
+        if (src.isEmpty() || !fill.enabled) return emptyList()
+        return if (fill.isTableSource()) {
+            val loaded = table(context, fill) ?: return emptyList()
+            loaded.rows.filter { row ->
+                AutoMatch.accepts(fill.searchColumns, row, src, fill.exact)
+            }.take(200)
+        } else {
+            val kit = kitId ?: return emptyList()
+            store.findReferenceMulti(kit, src, fill.searchColumns, exactOnly = fill.exact)
+                .map { RefFields.rowMap(it) }
+        }
     }
 
-    /** Ручной выбор карточки из найденных — применяется ко всем столбцам этого источника. */
-    fun pick(auto: AutoColumn, row: RefRow) {
-        picked[auto.srcCol] = row
-        cache.clear()
-    }
-
-    fun pickedRow(srcCol: Int): RefRow? = picked[srcCol]
-
-    fun value(auto: AutoColumn, source: String): String {
+    /** Значение колонки [field] для найденной записи (пусто — не найдено). */
+    fun value(context: Context, fill: AutoFill, field: AutoField, source: String): String {
         val src = source.trim()
-        val kit = kitId ?: return ""
-        if (src.isEmpty() || kit.isBlank()) return ""
-        val key = "${auto.id}|${auto.srcCol}|${auto.searchFields}|${auto.exact}|${auto.field}|${src.uppercase()}"
+        if (src.isEmpty() || !fill.enabled) return ""
+        val key = "${fill.title}|${field.key}|${fill.searchColumns}|${fill.exact}|${src.uppercase()}"
         cache[key]?.let { return it }
-        val result = runCatching {
-            val row = rowFor(auto, src) ?: return@runCatching ""
-            RefFields.value(row, auto.field)
-        }.getOrDefault("")
-        cache[key] = result
+        val row = rowFor(context, fill, src) ?: return ""
+        val result = row[field.key].orEmpty()
+        if (result.isNotBlank()) cache[key] = result
         return result
     }
 
-    /** Совместимость: список найденных карточек по правилу столбца. */
-    fun valuesFor(auto: AutoColumn, source: String): List<RefRow> = matches(auto, source)
+    /** Ручной выбор записи из найденных: значения всех столбцов берутся из неё. */
+    fun pick(row: Map<String, String>, source: String) {
+        pickedRow = row
+        pickedSource = source.trim()
+        cache.clear()
+    }
 
-    /**
-     * Карточка, по которой берём значения: ручной выбор (если значение источника всё ещё
-     * совпадает с правилом поиска) либо первый результат поиска.
-     */
-    private fun rowFor(auto: AutoColumn, src: String): RefRow? {
-        val manual = picked[auto.srcCol]
+    fun pickedRow(): Map<String, String>? = pickedRow
+
+    /** Значение из выбранной вручную записи (для превью в окне правки). */
+    fun pickedValue(key: String): String = pickedRow?.get(key).orEmpty()
+
+    private fun rowFor(context: Context, fill: AutoFill, src: String): Map<String, String>? {
+        val manual = pickedRow
         if (manual != null) {
-            if (AutoMatch.accepts(manual, auto.searchFields, src, auto.exact)) return manual
-            picked.remove(auto.srcCol)
+            if (pickedSource.equals(src, ignoreCase = true)) return manual
+            pickedRow = null
+            pickedSource = ""
             cache.clear()
         }
-        return matches(auto, src).firstOrNull()
+        return matches(context, fill, src).firstOrNull()
     }
 }

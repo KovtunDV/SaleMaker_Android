@@ -4,81 +4,11 @@ import android.content.Context
 import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.kovtun.salemaker.data.AutoFill
+import ru.kovtun.salemaker.data.AutoFillSource
 import ru.kovtun.salemaker.data.RefFields
 import java.io.File
 import java.util.UUID
-
-/**
- * Дополнительный столбец таблицы «Сбор данных», значение в который подставляется
- * из справочника комплекта.
- *
- * Правило автоподстановки (с 1.28.0): значение берётся из входного столбца [srcCol]
- * и ищется в справочнике по столбцам [searchFields] в заданном порядке, [exact] —
- * жёсткий (полное совпадение) или мягкий (сначала точное, затем вхождение) поиск.
- * В сам столбец подставляется поле [field]. Если поиск дал несколько карточек,
- * при ручном поиске показывается выбор.
- *
- * @param title    название столбца в таблице
- * @param srcCol   индекс входного столбца, по значению которого ищем в справочнике
- * @param searchFields столбцы справочника для поиска в порядке приоритета (до 3)
- * @param exact    true — только полное совпадение
- * @param field    какое поле справочника брать (serial/pp/type/name/inv/cost/date/place/os/act)
- * @param dupCheck проверять дублирование значений в этом столбце
- */
-data class AutoColumn(
-    val id: String = UUID.randomUUID().toString(),
-    var title: String = "Столбец",
-    var srcCol: Int = 0,
-    var searchFields: List<String> = listOf("serial", "pp"),
-    var exact: Boolean = false,
-    var field: String = "name",
-    var dupCheck: Boolean = false,
-) {
-
-    /** Правило поиска строкой — для списка столбцов и подсказок. */
-    fun searchSummary(): String {
-        val mode = if (exact) "жёсткий" else "мягкий"
-        val fields = searchFields.joinToString(", ") { RefFields.label(it) }
-        return "$fields · $mode"
-    }
-
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("title", title)
-        put("src", srcCol)
-        put("search", JSONArray(searchFields))
-        put("exact", exact)
-        put("field", field)
-        put("dup", dupCheck)
-    }
-
-    companion object {
-        fun fromJson(o: JSONObject): AutoColumn = AutoColumn(
-            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
-            title = o.optString("title", "Столбец"),
-            srcCol = o.optInt("src", 0),
-            searchFields = readSearchFields(o),
-            exact = o.optBoolean("exact", false),
-            field = o.optString("field", "name"),
-            dupCheck = o.optBoolean("dup", false),
-        )
-
-        /** Совместимость: раньше был один ключ поиска — keyField или флаг bySerial. */
-        private fun readSearchFields(o: JSONObject): List<String> {
-            val arr = o.optJSONArray("search")
-            if (arr != null && arr.length() > 0) {
-                val list = (0 until arr.length()).mapNotNull { i ->
-                    arr.optString(i).takeIf { it.isNotBlank() }
-                }
-                if (list.isNotEmpty()) return list.take(3)
-            }
-            val legacy = o.optString("keyField").ifBlank {
-                if (o.optBoolean("bySerial", true)) "serial" else "pp"
-            }
-            return listOf(legacy)
-        }
-    }
-}
 
 /**
  * Состояние таблицы «Сбор данных».
@@ -113,7 +43,8 @@ object DataDraft {
     /** Пользовательские названия входных столбцов. */
     val colTitles = ArrayList<String>()
 
-    val autoCols = ArrayList<AutoColumn>()
+    /** Автозаполнение таблицы: одно правило на таблицу (название, префикс, источник, поиск, столбцы). */
+    var autofill: AutoFill = AutoFill()
 
     /** Заполненные строки, новые сверху. */
     val rows = ArrayList<ArrayList<String>>()
@@ -135,7 +66,7 @@ object DataDraft {
             while (r.size < cols) r.add("")
             while (r.size > cols) r.removeAt(r.size - 1)
         }
-        for (a in autoCols) if (a.srcCol !in 0 until cols) a.srcCol = 0
+        if (autofill.srcCol !in 0 until cols) autofill.srcCol = 0
     }
 
     /** Название входного столбца (по умолчанию «Столбец N»). */
@@ -240,7 +171,7 @@ object DataDraft {
         scansDone = 0
         inputDup.clear()
         colTitles.clear()
-        autoCols.clear()
+        autofill = AutoFill()
         rows.clear()
         draft.clear()
         cols = 1
@@ -320,12 +251,11 @@ object DataDraft {
 
     fun toJson(): JSONObject {
         ensure()
-        val autos = JSONArray()
-        autoCols.forEach { a -> autos.put(a.toJson()) }
+
         val rowsArr = JSONArray()
         rows.forEach { r -> rowsArr.put(JSONArray(r)) }
         return JSONObject().apply {
-            put("v", 4)
+            put("v", 5)
             put("id", tableId ?: "")
             put("name", name)
             put("cols", cols)
@@ -334,7 +264,7 @@ object DataDraft {
             put("updated", if (updatedAt > 0) updatedAt else System.currentTimeMillis())
             put("inputDup", JSONArray(inputDup))
             put("colTitles", JSONArray(colTitles))
-            put("autos", autos)
+            put("autofill", autofill.toJson())
             put("rows", rowsArr)
             put("draft", JSONArray(draft))
         }
@@ -348,7 +278,7 @@ object DataDraft {
         block = o.optInt("block", 0).coerceAtLeast(0)
         updatedAt = o.optLong("updated", 0)
 
-        inputDup.clear(); colTitles.clear(); autoCols.clear(); rows.clear(); draft.clear()
+        inputDup.clear(); colTitles.clear(); rows.clear(); draft.clear()
 
         val dup = o.optJSONArray("inputDup") ?: JSONArray()
         for (i in 0 until dup.length()) inputDup.add(dup.optBoolean(i))
@@ -356,11 +286,9 @@ object DataDraft {
         val titles = o.optJSONArray("colTitles") ?: JSONArray()
         for (i in 0 until titles.length()) colTitles.add(titles.optString(i))
 
-        val autos = o.optJSONArray("autos") ?: JSONArray()
-        for (i in 0 until autos.length()) {
-            val a = autos.optJSONObject(i) ?: continue
-            autoCols.add(AutoColumn.fromJson(a))
-        }
+        // v5: одно правило автозаполнения; старые файлы с несколькими столбцами мигрируют
+        autofill = o.optJSONObject("autofill")?.let { AutoFill.fromJson(it) }
+            ?: AutoFill.fromLegacyAutos(o.optJSONArray("autos") ?: JSONArray())
 
         val rs = o.optJSONArray("rows") ?: JSONArray()
         for (i in 0 until rs.length()) {
@@ -417,28 +345,32 @@ object DataDraft {
 
     // ------------------------------------------------------------------ CSV / Excel
 
-    /** Заголовки столбцов: имена входных столбцов + названия столбцов автоподстановки. */
+    /** Заголовки столбцов: имена входных столбцов + названия столбцов автозаполнения. */
     fun headerRow(): List<String> {
         ensure()
-        return (0 until cols).map { colTitle(it) } + autoCols.map { it.title.ifBlank { RefFields.label(it.field) } }
+        return (0 until cols).map { colTitle(it) } + autofill.fields.map { it.title }
     }
 
-    /** Все строки таблицы (в хронологическом порядке) с заголовком — для CSV и Excel. */
-    fun tableRows(autoValues: (List<String>, AutoColumn) -> String): List<List<String>> {
+    /**
+     * Все строки таблицы (в хронологическом порядке) с заголовком — для CSV и Excel.
+     * @param autoValues значения столбцов автозаполнения для строки таблицы
+     */
+    fun tableRows(autoValues: (List<String>) -> List<String>): List<List<String>> {
         ensure()
+        val fill = autofill
         val out = ArrayList<List<String>>()
         out.add(headerRow())
         for (i in rows.indices.reversed()) {
             val base = rows[i]
-            out.add(base.toList() + autoCols.map { a -> autoValues(base, a) })
+            out.add(base.toList() + if (fill.enabled) autoValues(base) else emptyList())
         }
         if (draft.any { it.isNotBlank() }) {
-            out.add(draft.toList() + autoCols.map { a -> autoValues(draft, a) })
+            out.add(draft.toList() + if (fill.enabled) autoValues(draft) else emptyList())
         }
         return out
     }
 
-    fun csvText(autoValues: (List<String>, AutoColumn) -> String): String {
+    fun csvText(autoValues: (List<String>) -> List<String>): String {
         val sb = StringBuilder("\ufeff")
         tableRows(autoValues).forEach { line ->
             sb.append(line.joinToString(";") { q(it) }).append("\r\n")
@@ -449,7 +381,7 @@ object DataDraft {
     private fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
 
     /** Экспорт в CSV и передача файла (как раньше — через «Поделиться»). */
-    fun shareCsv(context: Context, autoValues: (List<String>, AutoColumn) -> String) {
+    fun shareCsv(context: Context, autoValues: (List<String>) -> List<String>) {
         val file = File(context.cacheDir, "Сбор_данных.csv")
         file.writeText(csvText(autoValues), Charsets.UTF_8)
         val uri = androidx.core.content.FileProvider.getUriForFile(

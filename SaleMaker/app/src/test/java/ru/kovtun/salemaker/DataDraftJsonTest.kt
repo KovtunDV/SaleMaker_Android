@@ -2,6 +2,8 @@ package ru.kovtun.salemaker
 
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.kovtun.salemaker.data.AutoField
+import ru.kovtun.salemaker.data.AutoFill
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,7 +35,10 @@ class DataDraftJsonTest {
         DataDraft.block = 7
         DataDraft.sequential = false
         DataDraft.inputDup[0] = true
-        DataDraft.autoCols.add(AutoColumn(title = "Тип", srcCol = 0, field = "type", dupCheck = true))
+        DataDraft.autofill = AutoFill(
+            srcCol = 0,
+            fields = listOf(AutoField("type", "Тип", dupCheck = true)),
+        )
         fill("A", "B"); DataDraft.commitDraft(false)
         fill("C", "D"); DataDraft.commitDraft(false)
 
@@ -46,9 +51,9 @@ class DataDraftJsonTest {
         assertEquals(7, DataDraft.block)
         assertEquals(false, DataDraft.sequential)
         assertTrue(DataDraft.inputDup[0])
-        assertEquals(1, DataDraft.autoCols.size)
-        assertEquals("type", DataDraft.autoCols[0].field)
-        assertTrue(DataDraft.autoCols[0].dupCheck)
+        assertEquals(1, DataDraft.autofill.fields.size)
+        assertEquals("type", DataDraft.autofill.fields[0].key)
+        assertTrue(DataDraft.autofill.fields[0].dupCheck)
         assertEquals(2, DataDraft.rows.size)
         assertEquals(listOf("C", "D"), DataDraft.rows[0])
         assertEquals(listOf("A", "B"), DataDraft.rows[1])
@@ -57,12 +62,15 @@ class DataDraftJsonTest {
     @Test
     fun `ключ поиска и имена столбцов сохраняются, старый формат мигрирует`() {
         DataDraft.colTitles[0] = "Серийный номер"
-        DataDraft.autoCols.add(AutoColumn(title = "Тип", srcCol = 0, searchFields = listOf("name"), field = "type"))
+        DataDraft.autofill = AutoFill(
+            srcCol = 0, searchColumns = listOf("name"),
+            fields = listOf(AutoField("type", "Тип")),
+        )
         val json = DataDraft.toJson()
         DataDraft.newTable()
         DataDraft.fromJson(json)
         assertEquals("Серийный номер", DataDraft.colTitle(0))
-        assertEquals(listOf("name"), DataDraft.autoCols[0].searchFields)
+        assertEquals(listOf("name"), DataDraft.autofill.searchColumns)
 
         // старый формат: флаг bySerial вместо keyField
         val legacy = JSONObject().apply {
@@ -83,7 +91,7 @@ class DataDraftJsonTest {
         }
         DataDraft.newTable()
         DataDraft.fromJson(legacy)
-        assertEquals(listOf("pp"), DataDraft.autoCols[0].searchFields)
+        assertEquals(listOf("pp"), DataDraft.autofill.searchColumns)
     }
 
     @Test

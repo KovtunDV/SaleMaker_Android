@@ -30,6 +30,22 @@ cd SaleMaker
 .\gradlew.bat testDebugUnitTest
 ```
 
+## Репозиторий
+
+Закрытый репозиторий: <https://github.com/KovtunDV/SaleMaker_Android>, ветка `main`.
+Учётные данные сохранены в Windows Credential Manager, поэтому push работает без запроса пароля.
+
+Каждое изменение фиксируется отдельным коммитом:
+
+```powershell
+.\commit.ps1 "Краткое описание изменения"
+.\commit.ps1 -Message "Добавлен экспорт в Excel" -Body "Что именно изменилось и зачем."
+```
+
+Скрипт выполняет `git add -A`, создаёт коммит и отправляет его в `origin/main`
+(`-NoPush` — только локальный коммит). В репозиторий не попадают `keystore/`,
+`local.properties`, `build/`, `.gradle/` и `*.apk` — см. `.gitignore`.
+
 ## Документация
 
 | Файл | Содержание |
@@ -55,6 +71,7 @@ SaleMaker/                     проект Gradle
     data/                      SQLite, импорт реестров, XLSX, экспорт, настройки
   app/src/test/                юнит-тесты (данные таблицы, конфиг)
 build_and_sign.ps1             сборка и подпись APK
+commit.ps1                     коммит изменений и push в GitHub
 emulator_start.ps1             запуск эмулятора SaleMaker_API35
 ```
 

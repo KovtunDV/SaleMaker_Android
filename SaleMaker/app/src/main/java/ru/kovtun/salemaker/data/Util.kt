@@ -1,0 +1,122 @@
+package ru.kovtun.salemaker.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
+import java.io.File
+import java.io.FileOutputStream
+
+/** Мелкие утилиты: настройки, имена файлов, сжатие фото. */
+object Util {
+
+    private const val PREFS = "salemaker"
+
+    /** Режим поиска по справочнику: «мягкий» — по вхождению, «жёсткий» — точное совпадение. */
+    const val SEARCH_SOFT = "soft"
+    const val SEARCH_HARD = "hard"
+
+    fun searchMode(context: Context): String =
+        if ((settings(context)["search_mode"] ?: SEARCH_SOFT) == SEARCH_HARD) SEARCH_HARD else SEARCH_SOFT
+
+    fun setSearchMode(context: Context, mode: String) =
+        saveSetting(context, "search_mode", if (mode == SEARCH_HARD) SEARCH_HARD else SEARCH_SOFT)
+
+    fun isHardSearch(context: Context): Boolean = searchMode(context) == SEARCH_HARD
+
+    fun settings(context: Context): MutableMap<String, String> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val out = HashMap<String, String>()
+        prefs.all.forEach { (k, v) -> if (v is String) out[k] = fixDateString(v) }
+        return out
+    }
+
+    /** Чинит значения, сохранённые ранее как Date.toString() (Mon Nov 01 00:00:00 MSK 2026). */
+    private fun fixDateString(value: String): String {
+        val pattern = Regex("^[A-Z][a-z]{2} [A-Z][a-z]{2} \\d{2} \\d{2}:\\d{2}:\\d{2} .* \\d{4}$")
+        if (!pattern.matches(value)) return value
+        return runCatching {
+            val parser = java.text.SimpleDateFormat("EEE MMM dd HH:mm:ss zzz yyyy", java.util.Locale.US)
+            val date = parser.parse(value) ?: return@runCatching value
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            fmt.format(date)
+        }.getOrDefault(value)
+    }
+
+    fun saveSetting(context: Context, key: String, value: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key, value).apply()
+    }
+
+    fun saveSettings(context: Context, values: Map<String, String>) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        values.forEach { (k, v) -> editor.putString(k, v) }
+        editor.apply()
+    }
+
+    /** {серийный номер}-{слот}.jpg с заменой недопустимых символов. */
+    fun photoName(serial: String, slot: Int): String {
+        val clean = serial.trim()
+            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .trim(' ', '.')
+            .ifBlank { "без_номера" }
+        return "$clean-$slot.jpg"
+    }
+
+    /** Сжимает JPEG до лимита кБ, уменьшая разрешение и качество. */
+    fun compressToLimit(src: File, dst: File, maxKb: Int, maxSide: Int = 2000): Long {
+        var bitmap = BitmapFactory.decodeFile(src.absolutePath) ?: return 0
+        bitmap = applyExif(src, bitmap)
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+        if (scale < 1f) {
+            bitmap = Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        }
+        var quality = 88
+        var size = writeJpeg(bitmap, dst, quality)
+        while (size > maxKb * 1024L && quality > 40) {
+            quality -= 8
+            size = writeJpeg(bitmap, dst, quality)
+        }
+        var current = bitmap
+        while (size > maxKb * 1024L && current.width > 480) {
+            current = Bitmap.createScaledBitmap(current, current.width * 4 / 5, current.height * 4 / 5, true)
+            size = writeJpeg(current, dst, quality)
+        }
+        return size
+    }
+
+    private fun writeJpeg(bitmap: Bitmap, file: File, quality: Int): Long {
+        FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out) }
+        return file.length()
+    }
+
+    private fun applyExif(file: File, bitmap: Bitmap): Bitmap {
+        return try {
+            val exif = ExifInterface(file.absolutePath)
+            val rotation = when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (rotation == 0f) bitmap else Bitmap.createBitmap(
+                bitmap, 0, 0, bitmap.width, bitmap.height,
+                Matrix().apply { postRotate(rotation) }, true
+            )
+        } catch (e: Exception) {
+            bitmap
+        }
+    }
+
+    fun humanBytes(bytes: Long): String = when {
+        bytes > 1024 * 1024 -> "%.1f МБ".format(bytes / 1024.0 / 1024.0)
+        bytes > 1024 -> "%.0f КБ".format(bytes / 1024.0)
+        else -> "$bytes Б"
+    }
+}

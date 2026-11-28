@@ -1,0 +1,42 @@
+# ---- Android / Gradle build output -------------------------------------
+.gradle/
+build/
+app/build/
+.kotlin/
+.cxx/
+captures/
+*.hprof
+*.class
+
+# ---- Machine-specific local config -------------------------------------
+local.properties
+
+# ---- IDE ----------------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+
+# ---- Build artifacts: APKs are published separately, not in the repo ---
+*.apk
+*.aab
+*.ap_
+*.aar
+apk/
+SaleMakerAPK-*.apk
+
+# ---- Signing material: never commit keys or passwords -------------------
+keystore/
+*.jks
+*.keystore
+signing.properties
+
+# ---- Test / debug leftovers --------------------------------------------
+_test_main.png
+
+# ---- OS junk ------------------------------------------------------------
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log

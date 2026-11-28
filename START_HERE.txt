@@ -1,0 +1,23 @@
+SaleMakerAPK — перенос проекта
+=============================
+
+1. README_RESUME.md  — что за проект, что сделано, архитектура, известные ограничения.
+2. ENVIRONMENT.md    — JDK/SDK/Gradle, сборка, подпись, две сборки (универсальная и arm64).
+3. SETUP_WINDOWS.md  — что уже развёрнуто на этом ПК, как собирать под Windows,
+                       эмулятор (AVD SaleMaker_API35) и что нужно для его запуска.
+4. SaleMaker/        — исходники Gradle-проекта (без build/).
+5. keystore/release.jks — ключ подписи (alias webhook; пароли в ENVIRONMENT.md).
+6. apk/SaleMakerAPK-1.21.0-arm64.apk — готовая сборка со старого ПК.
+7. SaleMaker/docs/guide.md (+ PDF) — инструкция для пользователя.
+8. build_and_sign.ps1 — сборка+подпись под Windows (аналог build_and_sign.sh).
+9. emulator_start.ps1 — запуск эмулятора, установка APK, старт приложения.
+
+Быстрый старт (Windows, из этой папки):
+  .\build_and_sign.ps1                      # универсальная сборка + подпись
+  .\build_and_sign.ps1 -Abis arm64-v8a      # только arm64 (~42 МБ)
+  .\emulator_start.ps1                      # эмулятор + установка APK (после включения SVM в BIOS)
+
+Быстрый старт (Linux/macOS):
+  export JAVA_HOME=/path/jdk-17
+  export ANDROID_HOME=/path/android-sdk
+  ./build_and_sign.sh 1.21.0

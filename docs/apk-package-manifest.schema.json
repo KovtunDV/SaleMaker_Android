@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://salemaker.local/schemas/apk-kit-1.json",
+  "title": "SaleMaker APK kit manifest",
+  "type": "object",
+  "required": ["schema", "format_version", "package_type", "kit_id", "files", "csv"],
+  "properties": {
+    "schema": { "const": "salemaker.apk-kit/1" },
+    "format_version": { "type": "integer", "minimum": 2 },
+    "package_type": {
+      "enum": ["service_update", "reference_only", "custom_list", "registry", "full"]
+    },
+    "package_type_label": { "type": "string" },
+    "kit_id": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string" },
+    "created_by": { "type": "string" },
+    "city": { "type": "string" },
+    "dictionary_version": { "type": "string" },
+    "min_app_version": { "type": "string" },
+    "csv": {
+      "type": "object",
+      "required": ["encoding", "delimiter"],
+      "properties": {
+        "encoding": { "const": "UTF-8" },
+        "bom": { "type": "boolean" },
+        "delimiter": { "type": "string" },
+        "line_ending": { "type": "string" },
+        "date_format": { "type": "string" }
+      }
+    },
+    "contents": {
+      "type": "object",
+      "properties": {
+        "config": { "type": "boolean" },
+        "templates": { "type": "boolean" },
+        "reference": { "enum": ["schema", "data", null] },
+        "price_reference": { "type": "boolean" },
+        "registry_template": { "type": "boolean" },
+        "registry": { "type": "boolean" }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "kind", "size", "sha256"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string" },
+          "size": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "rows": { "type": "integer", "minimum": 0 },
+          "mode": { "enum": ["schema", "data"] }
+        },
+        "additionalProperties": true
+      }
+    },
+    "config": { "type": ["object", "null"] },
+    "templates": {
+      "type": ["object", "null"],
+      "properties": {
+        "file": { "type": "string" },
+        "count": { "type": "integer", "minimum": 0 },
+        "photos_included": { "type": "boolean" },
+        "photos_removed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "reference": {
+      "type": ["object", "null"],
+      "properties": {
+        "file": { "type": "string" },
+        "mode": { "enum": ["schema", "data"] },
+        "rows": { "type": "integer", "minimum": 0 },
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "anonymized_fields": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "price_reference": { "type": ["object", "null"] },
+    "registry_template": { "type": ["object", "null"] },
+    "registry": {
+      "type": ["object", "null"],
+      "properties": {
+        "file": { "type": "string" },
+        "rows": { "type": "integer", "minimum": 0 },
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "anonymized_fields": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "anonymization": {
+      "type": ["object", "null"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "algorithm": { "enum": ["substitution-v1", "substitution-v2", "substitution-v3"] },
+        "alphabet": { "type": "string" },
+        "alphabet_ranges": { "type": "array", "items": { "type": "string" } },
+        "include_cyrillic": { "type": "boolean" },
+        "fields": { "type": "array", "items": { "type": "string" } },
+        "rule": { "type": "object" },
+        "password_hash_algorithm": { "const": "SHA-256" },
+        "password_hash_input": { "type": "string" }
+      }
+    },
+    "transport_password_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": true
+}

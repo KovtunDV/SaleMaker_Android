@@ -58,15 +58,46 @@ data class KitInfo(
     val config: ConfigParser.Config,
     val templateHeaders: List<List<String>>,
     val dir: String,
+    /** Тип пакета АПК: service_update / reference_only / custom_list / full. */
+    val packageType: String = "",
+    val packageLabel: String = "",
+    /** `created_at` из манифеста и версия справочника — для журнала импорта. */
+    val createdAt: String = "",
+    val dictionaryVersion: String = "",
+    val createdBy: String = "",
+    /** Колонки справочника оборудования (из reference.csv или манифеста). */
+    val refColumns: List<String> = emptyList(),
+    /** Справочник создан пустым по схеме (service_update без данных). */
+    val refEmpty: Boolean = false,
+) {
+}
+
+/** Метаданные комплекта при записи в базу. */
+data class KitMeta(
+    val kitId: String,
+    val city: String,
+    val configYaml: String,
+    val dir: String,
+    val rows: Int,
+    val packageType: String = "",
+    val packageLabel: String = "",
+    val createdAt: String = "",
+    val dictionaryVersion: String = "",
+    val createdBy: String = "",
+    val refColumns: List<String> = emptyList(),
+    val refEmpty: Boolean = false,
+    val templateHeaders: List<List<String>> = emptyList(),
 )
 
 /** Локальное хранилище: комплект, справочник, реестры, записи, фото, журнал. */
-class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 2) {
+class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE kits(id TEXT PRIMARY KEY, kit_id TEXT, city TEXT, imported_at INTEGER,
-               ref_rows INTEGER, active INTEGER, config_yaml TEXT, dir TEXT)"""
+               ref_rows INTEGER, active INTEGER, config_yaml TEXT, dir TEXT, package_type TEXT,
+               package_label TEXT, created_at TEXT, dict_version TEXT, created_by TEXT,
+               ref_columns TEXT, ref_empty INTEGER, template_headers TEXT)"""
         )
         db.execSQL(
             """CREATE TABLE ref(rowid INTEGER PRIMARY KEY AUTOINCREMENT, kit TEXT, pp TEXT, pp_norm TEXT,
@@ -133,65 +164,88 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
             }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_mt_model ON model_templates(kit, model)") }
         }
+        if (oldVersion < 3) {
+            // метаданные пакета АПК: тип, дата сборки, версия справочника, колонки и схема
+            listOf(
+                "ALTER TABLE kits ADD COLUMN package_type TEXT",
+                "ALTER TABLE kits ADD COLUMN package_label TEXT",
+                "ALTER TABLE kits ADD COLUMN created_at TEXT",
+                "ALTER TABLE kits ADD COLUMN dict_version TEXT",
+                "ALTER TABLE kits ADD COLUMN created_by TEXT",
+                "ALTER TABLE kits ADD COLUMN ref_columns TEXT",
+                "ALTER TABLE kits ADD COLUMN ref_empty INTEGER",
+                "ALTER TABLE kits ADD COLUMN template_headers TEXT",
+            ).forEach { runCatching { db.execSQL(it) } }
+        }
     }
 
     // ---------------------------------------------------------------- комплект
 
-    fun saveKit(kitId: String, city: String, configYaml: String, dir: String, rows: Int): String {
-        val id = UUID.randomUUID().toString()
+    /** Транзакция: пакет применяется атомарно — при ошибке откатываются все изменения. */
+    fun <T> transaction(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL("DELETE FROM ref WHERE kit <> ?", arrayOf(id))
-            db.execSQL("DELETE FROM kits WHERE id <> ?", arrayOf(id))
-            db.execSQL("UPDATE kits SET active = 0")
-            db.insert("kits", null, ContentValues().apply {
-                put("id", id)
-                put("kit_id", kitId)
-                put("city", city)
-                put("imported_at", System.currentTimeMillis())
-                put("ref_rows", rows)
-                put("active", 1)
-                put("config_yaml", configYaml)
-                put("dir", dir)
-            })
+            val result = block(db)
             db.setTransactionSuccessful()
+            return result
         } finally {
             db.endTransaction()
         }
-        return id
     }
 
-    /** Записывает комплект с заранее известным id (чтобы справочник и комплект были согласованы). */
-    fun putKit(id: String, kitId: String, city: String, configYaml: String, dir: String, rows: Int) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.execSQL("DELETE FROM ref WHERE kit <> ?", arrayOf(id))
-            db.execSQL("DELETE FROM kits WHERE id <> ?", arrayOf(id))
-            db.execSQL("UPDATE kits SET active = 0")
-            db.insertWithOnConflict("kits", null, ContentValues().apply {
-                put("id", id)
-                put("kit_id", kitId)
-                put("city", city)
-                put("imported_at", System.currentTimeMillis())
-                put("ref_rows", rows)
-                put("active", 1)
-                put("config_yaml", configYaml)
-                put("dir", dir)
-            }, SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+    /**
+     * Записывает комплект и делает его активным.
+     *
+     * @param keepReferenceFrom id прежнего комплекта, чей справочник нужно сохранить
+     *        (`service_update`: справочник уже существует — не заменять).
+     */
+    fun putKit(db: SQLiteDatabase, id: String, meta: KitMeta, keepReferenceFrom: String? = null) {
+        if (keepReferenceFrom != null && keepReferenceFrom != id) {
+            db.execSQL(
+                """INSERT INTO ref(kit, pp, pp_norm, serial, serial_norm, type, name, inv, cost, date,
+                   place, os, act) SELECT ?, pp, pp_norm, serial, serial_norm, type, name, inv, cost,
+                   date, place, os, act FROM ref WHERE kit = ?""",
+                arrayOf(id, keepReferenceFrom)
+            )
         }
+        db.execSQL("DELETE FROM ref WHERE kit <> ?", arrayOf(id))
+        db.execSQL("DELETE FROM kits WHERE id <> ?", arrayOf(id))
+        db.execSQL("UPDATE kits SET active = 0")
+        db.insertWithOnConflict("kits", null, ContentValues().apply {
+            put("id", id)
+            put("kit_id", meta.kitId)
+            put("city", meta.city)
+            put("imported_at", System.currentTimeMillis())
+            put("ref_rows", meta.rows)
+            put("active", 1)
+            put("config_yaml", meta.configYaml)
+            put("dir", meta.dir)
+            put("package_type", meta.packageType)
+            put("package_label", meta.packageLabel)
+            put("created_at", meta.createdAt)
+            put("dict_version", meta.dictionaryVersion)
+            put("created_by", meta.createdBy)
+            put("ref_columns", JSONArray(meta.refColumns).toString())
+            put("ref_empty", if (meta.refEmpty) 1 else 0)
+            put("template_headers", headersJson(meta.templateHeaders))
+        }, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    fun referenceCount(kit: String): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM ref WHERE kit = ?", arrayOf(kit)).use { c ->
+            if (c.moveToNext()) c.getInt(0) else 0
+        }
 
     fun clearReference(kit: String) {
         writableDatabase.delete("ref", "kit = ?", arrayOf(kit))
     }
 
     fun insertReference(kit: String, rows: List<RefRow>) {
-        val db = writableDatabase
+        insertReference(writableDatabase, kit, rows)
+    }
+
+    fun insertReference(db: SQLiteDatabase, kit: String, rows: List<RefRow>) {
         db.beginTransaction()
         try {
             rows.forEach { r ->
@@ -217,13 +271,46 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         }
     }
 
+    private fun headersJson(headers: List<List<String>>): String {
+        val arr = JSONArray()
+        headers.forEach { row -> arr.put(JSONArray(row)) }
+        return arr.toString()
+    }
+
+    private fun parseHeaders(json: String?): List<List<String>> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val row = arr.optJSONArray(i) ?: JSONArray()
+                (0 until row.length()).map { row.optString(it) }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun jsonStrings(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { arr.optString(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Исходный config.yaml активного комплекта (нужен, если в пакете его нет). */
+    fun activeKitYaml(): String? =
+        readableDatabase.rawQuery("SELECT config_yaml FROM kits WHERE active = 1 LIMIT 1", null).use { c ->
+            if (c.moveToNext()) c.getString(0) else null
+        }
+
     fun activeKit(): KitInfo? {
         readableDatabase.rawQuery(
-            "SELECT id, kit_id, city, imported_at, ref_rows, config_yaml, dir FROM kits WHERE active = 1 LIMIT 1",
+            "SELECT id, kit_id, city, imported_at, ref_rows, config_yaml, dir, package_type, " +
+                "package_label, created_at, dict_version, created_by, ref_columns, ref_empty, " +
+                "template_headers FROM kits WHERE active = 1 LIMIT 1",
             null
         ).use { c ->
             if (!c.moveToFirst()) return null
-            val yaml = c.getString(5) ?: return null
+            val yaml = c.getString(5) ?: ""
             val config = runCatching { ConfigParser.parse(yaml) }.getOrNull() ?: return null
             return KitInfo(
                 id = c.getString(0),
@@ -232,8 +319,15 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
                 importedAt = c.getLong(3),
                 refRows = c.getInt(4),
                 config = config,
-                templateHeaders = emptyList(),
+                templateHeaders = parseHeaders(c.getString(14)),
                 dir = c.getString(6) ?: "",
+                packageType = c.getString(7) ?: "",
+                packageLabel = c.getString(8) ?: "",
+                createdAt = c.getString(9) ?: "",
+                dictionaryVersion = c.getString(10) ?: "",
+                createdBy = c.getString(11) ?: "",
+                refColumns = jsonStrings(c.getString(12)),
+                refEmpty = c.getInt(13) == 1,
             )
         }
     }
@@ -367,9 +461,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         }
     }
 
-    fun createRegistry(name: String, kit: String): Registry {
+    fun createRegistry(name: String, kit: String): Registry = createRegistry(writableDatabase, name, kit)
+
+    fun createRegistry(db: SQLiteDatabase, name: String, kit: String): Registry {
         val id = UUID.randomUUID().toString()
-        writableDatabase.insert("registries", null, ContentValues().apply {
+        db.insert("registries", null, ContentValues().apply {
             put("id", id)
             put("name", name)
             put("created_at", System.currentTimeMillis())
@@ -491,7 +587,10 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
     }
 
     fun saveRecord(rec: Record) {
-        val db = writableDatabase
+        saveRecord(writableDatabase, rec)
+    }
+
+    fun saveRecord(db: SQLiteDatabase, rec: Record) {
         db.beginTransaction()
         try {
             val values = ContentValues().apply {
@@ -620,20 +719,25 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("price", null, null)             // прайс всегда из активного комплекта
-            rows.forEach { r ->
-                db.insert("price", null, ContentValues().apply {
-                    put("kit", kit)
-                    put("vendor", r.vendor)
-                    put("model", r.model)
-                    put("condition_text", r.condition)
-                    put("price_text", r.price)
-                    put("name", r.name)
-                })
-            }
+            insertPrices(db, kit, rows)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /** Прайс всегда из активного комплекта: таблица очищается и заполняется заново. */
+    fun insertPrices(db: SQLiteDatabase, kit: String, rows: List<PriceRow>) {
+        db.delete("price", null, null)
+        rows.forEach { r ->
+            db.insert("price", null, ContentValues().apply {
+                put("kit", kit)
+                put("vendor", r.vendor)
+                put("model", r.model)
+                put("condition_text", r.condition)
+                put("price_text", r.price)
+                put("name", r.name)
+            })
         }
     }
 
@@ -680,23 +784,28 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("model_templates", null, null)   // шаблоны всегда из активного комплекта
-            list.forEach { t ->
-                db.insert("model_templates", null, ContentValues().apply {
-                    put("kit", kit)
-                    put("model", t.model)
-                    put("type", t.type)
-                    put("fields", JSONObject(t.fields as Map<*, *>).toString())
-                    put("condition_text", t.condition)
-                    put("price_text", t.price)
-                    put("photos", JSONArray(t.photos.map {
-                        JSONObject().put("slot", it.slot).put("file", it.file)
-                    }).toString())
-                })
-            }
+            insertModelTemplates(db, kit, list)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /** Шаблоны всегда из активного комплекта: таблица очищается и заполняется заново. */
+    fun insertModelTemplates(db: SQLiteDatabase, kit: String, list: List<ModelTemplate>) {
+        db.delete("model_templates", null, null)
+        list.forEach { t ->
+            db.insert("model_templates", null, ContentValues().apply {
+                put("kit", kit)
+                put("model", t.model)
+                put("type", t.type)
+                put("fields", JSONObject(t.fields as Map<*, *>).toString())
+                put("condition_text", t.condition)
+                put("price_text", t.price)
+                put("photos", JSONArray(t.photos.map {
+                    JSONObject().put("slot", it.slot).put("file", it.file)
+                }).toString())
+            })
         }
     }
 

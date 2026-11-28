@@ -32,20 +32,7 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         val photosDir = File(work, "photos").apply { mkdirs() }
 
         onProgress("Формирование XLSX")
-        val headers = kit.templateHeaders.ifEmpty {
-            // после перезапуска шапку читаем из сохранённого шаблона комплекта
-            val out = ArrayList<List<String>>()
-            val tf = File(kit.dir, "template.xlsx")
-            if (tf.exists()) {
-                XlsxReader.read(tf) { row, cells ->
-                    if (row <= 2) {
-                        val max = (cells.keys.maxOrNull() ?: -1) + 1
-                        out.add(List(max) { cells[it] ?: "" })
-                    }
-                }
-            }
-            out.ifEmpty { listOf(emptyList()) }
-        }
+        val headers = kit.templateHeaders.ifEmpty { headersFromKitDir(kit) }
         val columnCount = maxOf(
             headers.maxOfOrNull { it.size } ?: 0,
             config.checklists.values.maxOfOrNull { it.startColumn + it.fields.size } ?: 0,
@@ -55,6 +42,10 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         val resolver = ColumnResolver(headers, config)
         val rows = ArrayList<List<String>>()
         headers.forEach { rows.add(it + List(columnCount - it.size) { "" }) }
+        // данные начинаются со строки config.template.start_row — как в исходном шаблоне:
+        // в пакете АПК шапка реестра приходит одной строкой CSV, а шаблон ждёт данные с 3-й строки
+        while (rows.size < config.template.startRow - 1) rows.add(List(columnCount) { "" })
+        val headerCount = rows.size
 
         var photoCount = 0
         records.forEach { rec ->
@@ -133,7 +124,7 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         }
 
         val xlsx = File(work, "$base.xlsx")
-        XlsxWriter.write(xlsx, rows, headerRows = headers.size, widths = List(columnCount) { 16 })
+        XlsxWriter.write(xlsx, rows, headerRows = headerCount, widths = List(columnCount) { 16 })
 
         if (config.apk.packageIncludeCsv) {
             onProgress("Формирование CSV")
@@ -205,6 +196,33 @@ class PackageBuilder(private val context: Context, private val store: Store) {
 
     private fun sanitize(name: String): String =
         name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.')
+
+    /**
+     * Шапка шаблона реестра из каталога комплекта: XLSX старого формата либо
+     * `registry_template.csv` пакета АПК (в нём одна строка заголовков).
+     */
+    private fun headersFromKitDir(kit: KitInfo): List<List<String>> {
+        val out = ArrayList<List<String>>()
+        val tf = File(kit.dir, "template.xlsx")
+        if (tf.exists()) {
+            XlsxReader.read(tf) { row, cells ->
+                if (row <= 2) {
+                    val max = (cells.keys.maxOrNull() ?: -1) + 1
+                    out.add(List(max) { cells[it] ?: "" })
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val csv = File(kit.dir, "registry_template.csv")
+            if (csv.exists()) {
+                runCatching {
+                    val table = Csv.parse(csv.readText(Charsets.UTF_8))
+                    if (table.headers.isNotEmpty()) out.add(table.headers)
+                }
+            }
+        }
+        return out.ifEmpty { listOf(emptyList()) }
+    }
 
     /** Сопоставление колонок шаблона по названию. */
     private class ColumnResolver(

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -185,7 +188,10 @@ fun SaleMakerApp() {
         Screen.Home -> HomeScreen(
             kit = kit,
             registry = registry,
-            onImported = { kit = it; registry = store.openRegistry() },
+            onImported = { info ->
+                if (info != null) kit = info
+                registry = store.openRegistry()
+            },
             onOpenRegistry = { registry = it; screen = Screen.Work },
             onContinue = { screen = Screen.Work },
             onArchive = { screen = Screen.Archive },
@@ -353,7 +359,7 @@ sealed interface ScanTarget {
 fun HomeScreen(
     kit: KitInfo?,
     registry: Registry?,
-    onImported: (KitInfo) -> Unit,
+    onImported: (KitInfo?) -> Unit,
     onOpenRegistry: (Registry) -> Unit,
     onContinue: () -> Unit,
     onArchive: () -> Unit,
@@ -369,22 +375,70 @@ fun HomeScreen(
     var registryName by remember { mutableStateOf("") }
 
     val importer = remember { KitImporter(context, store) }
+    // проверенный пакет показывается в диалоге приёмки: тип, состав, пароль, параметры списка
+    var inspection by remember { mutableStateOf<KitImporter.Inspection?>(null) }
+    var password by remember { mutableStateOf("") }
+    var appendToRegistry by remember { mutableStateOf(false) }
+    var replaceDuplicates by remember { mutableStateOf(false) }
+    var newRegistryName by remember { mutableStateOf("") }
+    var report by remember { mutableStateOf<KitImporter.Report?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun stage(p: KitImporter.Progress): String = if (p.total > 0) "${p.stage}: ${p.done}/${p.total}" else p.stage
+
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            progress = "Импорт…"
+            progress = "Чтение пакета…"
             error = null
+            report = null
             try {
-                val info = importer.import(uri) { p ->
-                    progress = if (p.total > 0) "${p.stage}: ${p.done}/${p.total}" else p.stage
-                }
-                progress = null
-                onImported(info)
+                val info = importer.open(uri) { p -> progress = stage(p) }
+                password = ""
+                appendToRegistry = false
+                replaceDuplicates = false
+                val city = info.manifest.city.ifBlank { kit?.city ?: "Город" }
+                newRegistryName = "Реестр_${city}_" +
+                    SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                inspection = info
             } catch (e: Exception) {
+                error = e.message ?: "Ошибка проверки пакета"
+            } finally {
                 progress = null
+            }
+        }
+    }
+
+    fun accept() {
+        val info = inspection ?: return
+        if (info.needsPassword && password.isBlank()) {
+            error = "Пакет обезличен: введите транспортный пароль"
+            return
+        }
+        scope.launch {
+            busy = true
+            error = null
+            progress = "Приём пакета…"
+            try {
+                val result = importer.apply(
+                    KitImporter.Options(
+                        password = password,
+                        registryMode = if (appendToRegistry) KitImporter.RegistryMode.APPEND
+                        else KitImporter.RegistryMode.NEW,
+                        replaceDuplicates = replaceDuplicates,
+                        registryName = newRegistryName.trim(),
+                    )
+                ) { p -> progress = stage(p) }
+                inspection = null
+                report = result
+                onImported(result.kit)
+            } catch (e: Exception) {
                 error = e.message ?: "Ошибка импорта"
+            } finally {
+                busy = false
+                progress = null
             }
         }
     }
@@ -408,13 +462,23 @@ fun HomeScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (kit == null) "Комплект не импортирован" else "Комплект АПК", fontWeight = FontWeight.Bold)
                     if (kit == null) {
-                        Text("Импортируйте ZIP-комплект, полученный из SaleMaker.", fontSize = 14.sp)
+                        Text("Примите ZIP-пакет, полученный из SaleMaker.", fontSize = 14.sp)
                     } else {
-                        Text("Город: ${kit.city}", fontSize = 14.sp)
-                        Text("Комплект: ${kit.kitId}", fontSize = 12.sp)
-                        Text("Справочник: ${kit.refRows} строк", fontSize = 12.sp)
+                        if (kit.packageLabel.isNotBlank()) {
+                            Text("Пакет: ${kit.packageLabel}", fontSize = 14.sp)
+                        }
                         Text(
-                            "Импорт: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru"))
+                            "Справочник: " + if (kit.refEmpty) "${kit.refColumns.size} колонок (без строк)"
+                            else Util.pluralRows(kit.refRows),
+                            fontSize = 13.sp
+                        )
+                        Text("Город: ${kit.city}", fontSize = 13.sp)
+                        Text("Комплект: ${kit.kitId}", fontSize = 12.sp)
+                        if (kit.dictionaryVersion.isNotBlank()) {
+                            Text("Версия справочника: ${kit.dictionaryVersion}", fontSize = 12.sp)
+                        }
+                        Text(
+                            "Принят: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru"))
                                 .format(Date(kit.importedAt)),
                             fontSize = 12.sp
                         )
@@ -422,7 +486,7 @@ fun HomeScreen(
                     Button(
                         onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (kit == null) "Импортировать комплект" else "Обновить комплект") }
+                    ) { Text(if (kit == null) "Принять пакет АПК" else "Принять новый пакет") }
                 }
             }
 
@@ -437,6 +501,17 @@ fun HomeScreen(
             error?.let {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A1520))) {
                     Text(it, Modifier.padding(12.dp), color = Color(0xFFFF9AA8), fontSize = 13.sp)
+                }
+            }
+
+            report?.let { r ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF10241B))) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Пакет принят", fontWeight = FontWeight.Bold, color = Color(0xFF7CFFC4))
+                        Text(r.summary(), fontSize = 13.sp)
+                        r.warnings.forEach { Text("• $it", fontSize = 11.sp, color = Color(0xFFFFC46B)) }
+                        TextButton(onClick = { report = null }) { Text("Закрыть") }
+                    }
                 }
             }
 
@@ -455,7 +530,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Начать новый реестр") }
                     } else {
-                        val rows = remember(registry.id) { store.records(registry.id) }
+                        val rows = remember(registry.id, report) { store.records(registry.id) }
                         Text(registry.name, fontSize = 14.sp)
                         Text("Записей: ${rows.size}", fontSize = 12.sp)
                         Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("Продолжить") }
@@ -479,6 +554,120 @@ fun HomeScreen(
         }
     }
 
+    // ------------------------------------------------------------------ приёмка пакета
+    val info = inspection
+    if (info != null) {
+        val hasList = info.manifest.has(KitImporter.REGISTRY)
+        AlertDialog(
+            onDismissRequest = { if (!busy) { inspection = null; error = null } },
+            title = { Text(info.manifest.typeLabel) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LabelValue("Тип пакета", info.manifest.type.raw)
+                    LabelValue("Комплект", info.manifest.kitId)
+                    if (info.manifest.createdAt.isNotBlank()) {
+                        LabelValue("Собран", info.manifest.createdAt)
+                    }
+                    if (info.manifest.city.isNotBlank()) LabelValue("Город", info.manifest.city)
+                    if (info.manifest.dictionaryVersion.isNotBlank()) {
+                        LabelValue("Версия справочника", info.manifest.dictionaryVersion)
+                    }
+                    LabelValue("Размер", Util.humanBytes(info.bytes))
+                    // ошибка приёма — сверху, чтобы её было видно без прокрутки диалога
+                    error?.let {
+                        Text(it, fontSize = 12.sp, color = Color(0xFFFF9AA8), fontWeight = FontWeight.Bold)
+                    }
+
+                    Text("Файлы пакета", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                    info.files.forEach { f ->
+                        val note = when {
+                            f.rows > 0 -> Util.pluralRows(f.rows)
+                            f.kind == "reference" && info.manifest.reference?.isSchema == true -> "только заголовки"
+                            else -> Util.humanBytes(f.size)
+                        }
+                        Text("• ${f.name} — $note", fontSize = 11.sp)
+                    }
+
+                    Text(info.referenceAction.label, fontSize = 13.sp, color = Color(0xFF7CFFC4))
+
+                    if (hasList) {
+                        Spacer(Modifier.height(2.dp))
+                        Text("Реестр из пакета", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = !appendToRegistry, onClick = { appendToRegistry = false })
+                            Text("Новый реестр", fontSize = 13.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = appendToRegistry,
+                                enabled = registry != null,
+                                onClick = { appendToRegistry = true }
+                            )
+                            Text(
+                                if (registry != null) "Дополнить «${registry.name}»" else "Дополнить текущий (нет открытого)",
+                                fontSize = 13.sp,
+                                color = if (registry != null) Color.Unspecified else Color(0xFF8FA6C4)
+                            )
+                        }
+                        if (!appendToRegistry) {
+                            OutlinedTextField(
+                                value = newRegistryName,
+                                onValueChange = { newRegistryName = it },
+                                label = { Text("Имя реестра", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = replaceDuplicates,
+                                    onCheckedChange = { replaceDuplicates = it }
+                                )
+                                Text("Заменять дубли серийных номеров", fontSize = 12.sp)
+                            }
+                            Text(
+                                "Снято — дубли пропускаются: существующий номер остаётся как есть.",
+                                fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                            )
+                        }
+                    }
+
+                    if (info.needsPassword) {
+                        Spacer(Modifier.height(2.dp))
+                        Text("Пакет обезличен", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Транспортный пароль") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Справочник восстановится после проверки SHA-256 пароля. " +
+                                "Пароль не сохраняется.",
+                            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                        )
+                    }
+
+                    info.warnings.forEach { Text("• $it", fontSize = 11.sp, color = Color(0xFFFFC46B)) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { accept() }) {
+                    Text(if (busy) "Приём…" else "Принять")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!busy) { inspection = null; error = null } }) { Text("Отмена") }
+            }
+        )
+    }
+
     if (showNewRegistry) {
         AlertDialog(
             onDismissRequest = { showNewRegistry = false },
@@ -500,6 +689,14 @@ fun HomeScreen(
             },
             dismissButton = { TextButton(onClick = { showNewRegistry = false }) { Text("Отмена") } }
         )
+    }
+}
+
+@Composable
+private fun LabelValue(label: String, value: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text("$label: ", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+        Text(value, fontSize = 12.sp)
     }
 }
 

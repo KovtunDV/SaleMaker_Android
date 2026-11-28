@@ -180,4 +180,15 @@ object Util {
         bytes > 1024 -> "%.0f КБ".format(bytes / 1024.0)
         else -> "$bytes Б"
     }
+
+    /** «1 строка», «2 строки», «20411 строк» — числительные для строк/записей. */
+    fun pluralRows(count: Int, one: String = "строка", few: String = "строки", many: String = "строк"): String {
+        val word = when {
+            count % 100 in 11..14 -> many
+            count % 10 == 1 -> one
+            count % 10 in 2..4 -> few
+            else -> many
+        }
+        return "$count $word"
+    }
 }

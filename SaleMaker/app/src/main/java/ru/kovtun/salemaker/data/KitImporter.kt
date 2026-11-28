@@ -1,216 +1,501 @@
 package ru.kovtun.salemaker.data
 
 import android.content.Context
-import ru.kovtun.salemaker.BuildConfig
 import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.File
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
-import android.util.Base64
+import ru.kovtun.salemaker.BuildConfig
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
 
-/** Импорт комплекта АПК: проверка manifest.json, разбор config.yaml, справочника и шаблона. */
+/**
+ * Приёмка пакета АПК (`salemaker.apk-kit/1`, format_version 2).
+ *
+ * Правила: `docs/APK_PACKAGE_PARSING.md`.
+ * - сначала читается и проверяется манифест и контрольные суммы всех файлов ([open]);
+ * - изменения применяются единой транзакцией ([apply]) — при ошибке ничего не меняется;
+ * - тип пакета определяет сценарий: `service_update`, `reference_only`, `custom_list`, `full`;
+ * - обезличенные поля восстанавливаются транспортным паролем (`substitution-v3`).
+ */
 class KitImporter(private val context: Context, private val store: Store) {
 
     data class Progress(val stage: String, val done: Int = 0, val total: Int = 0)
 
     class KitException(message: String) : Exception(message)
 
-    suspend fun import(uri: Uri, onProgress: (Progress) -> Unit): KitInfo = withContext(Dispatchers.IO) {
-        onProgress(Progress("Копирование архива"))
+    enum class RegistryMode { NEW, APPEND }
 
-        val tmp = File(context.cacheDir, "kit-in.zip")
+    data class Options(
+        val password: String = "",
+        val registryMode: RegistryMode = RegistryMode.NEW,
+        val replaceDuplicates: Boolean = false,
+        val registryName: String = "",
+    )
+
+    /** Итог проверки пакета: показывается оператору до каких-либо изменений. */
+    data class Inspection(
+        val manifest: ApkManifest,
+        val files: List<KitFileSpec>,
+        val bytes: Long,
+        val needsPassword: Boolean,
+        val existingKit: KitInfo?,
+        val existingReference: Int,
+        val referenceAction: ReferenceAction,
+        val warnings: List<String>,
+    )
+
+    data class Report(
+        val manifest: ApkManifest,
+        val kit: KitInfo?,
+        val referenceAction: ReferenceAction,
+        val referenceRows: Int,
+        val priceRows: Int,
+        val templateModels: Int,
+        val registryRows: Int,
+        val registrySkipped: Int,
+        val registryName: String,
+        val warnings: List<String>,
+    ) {
+        /** Краткий текст для журнала и экрана. */
+        fun summary(): String = buildString {
+            append(manifest.typeLabel)
+            append(". Справочник ").append(referenceAction.short)
+            if (referenceRows > 0) append(" (" + Util.pluralRows(referenceRows) + ")")
+            if (priceRows > 0) append(", цен: $priceRows")
+            if (templateModels > 0) append(", шаблонов: $templateModels")
+            if (registryName.isNotBlank()) {
+                append(", в реестр «").append(registryName).append("» записей: ").append(registryRows)
+                if (registrySkipped > 0) append(" (пропущено дублей: $registrySkipped)")
+            }
+        }
+    }
+
+    private var archive: File? = null
+    private var manifest: ApkManifest? = null
+
+    // ------------------------------------------------------------------ проверка
+
+    /** Копирует пакет во внутренний кэш, читает манифест и проверяет SHA-256 всех файлов. */
+    suspend fun open(uri: Uri, onProgress: (Progress) -> Unit): Inspection = withContext(Dispatchers.IO) {
+        onProgress(Progress("Копирование пакета"))
+        val dir = File(context.cacheDir, "apk-kit").apply { mkdirs() }
+        archive?.delete()
+        val tmp = File(dir, "incoming.zip")
         context.contentResolver.openInputStream(uri)?.use { input ->
             tmp.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
-        } ?: throw KitException("Не удалось открыть файл комплекта")
+        } ?: throw KitException("Не удалось прочитать файл пакета")
 
-        ZipFile(tmp).use { zip ->
-            val manifestEntry = zip.getEntry("manifest.json")
-                ?: throw KitException("В архиве нет manifest.json")
-            val manifest = JSONObject(zip.getInputStream(manifestEntry).readBytes().toString(Charsets.UTF_8))
-
-            val schema = manifest.optString("schema")
-            if (schema != "salemaker.apk-kit/1") {
-                throw KitException("Неподдерживаемая схема комплекта: $schema")
-            }
-            val minVersion = manifest.optString("min_app_version", "0")
-            if (compareVersions(APP_VERSION, minVersion) < 0) {
-                throw KitException("Комплект требует версию приложения $minVersion, установлена $APP_VERSION")
-            }
-
-            // проверка контрольных сумм
-            onProgress(Progress("Проверка целостности"))
-            val files = manifest.optJSONArray("files") ?: throw KitException("В manifest.json нет списка файлов")
-            val verified = HashMap<String, Long>()
-            for (i in 0 until files.length()) {
-                val f = files.getJSONObject(i)
-                val name = f.optString("name")
-                val entry = zip.getEntry(name) ?: throw KitException("В архиве нет файла $name")
-                val bytes = zip.getInputStream(entry).readBytes()
-                val expected = f.optString("sha256")
-                val actual = sha256(bytes)
-                if (!expected.equals(actual, ignoreCase = true)) {
-                    throw KitException("Файл $name повреждён (не совпадает SHA-256)")
+        val parsed = try {
+            ZipFile(tmp).use { zip ->
+                val entry = zip.getEntry(MANIFEST)
+                    ?: throw KitException("В пакете нет manifest.json")
+                val text = zip.getInputStream(entry).use { String(it.readBytes(), Charsets.UTF_8) }
+                val m = try {
+                    ApkManifest.parse(text)
+                } catch (e: KitFormatException) {
+                    throw KitException(e.message ?: "Некорректный manifest.json")
                 }
-                verified[name] = bytes.size.toLong()
+                verify(zip, m, onProgress)
+                m
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+
+        try {
+            val minVersion = parsed.minAppVersion
+            if (minVersion.isNotBlank() && compareVersions(APP_VERSION, minVersion) < 0) {
+                throw KitException("Пакет требует версию приложения $minVersion, установлена $APP_VERSION")
+            }
+            requireFiles(parsed)
+
+            val existing = store.activeKit()
+            val existingRows = existing?.let { store.referenceCount(it.id) } ?: 0
+            val action = referenceAction(parsed, existingRows)
+            if (parsed.needsPassword && parsed.anonymization?.algorithm != "substitution-v3") {
+                throw KitException(
+                    "Неподдерживаемый алгоритм обезличивания: ${parsed.anonymization?.algorithm} " +
+                        "(поддерживается substitution-v3)"
+                )
             }
 
-            val configText = zip.getInputStream(zip.getEntry("config.yaml")!!).readBytes().toString(Charsets.UTF_8)
+            archive = tmp
+            manifest = parsed
+            Inspection(
+                manifest = parsed,
+                files = parsed.files,
+                bytes = tmp.length(),
+                needsPassword = parsed.needsPassword,
+                existingKit = existing,
+                existingReference = existingRows,
+                referenceAction = action,
+                warnings = warningsOf(parsed, existing, existingRows),
+            )
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun requireFiles(m: ApkManifest) {
+        when (m.type) {
+            KitType.CUSTOM_LIST -> {
+                val file = registryFile(m)
+                if (!m.has(file)) throw KitException("В пакете нет $file — произвольный список нечего принимать")
+            }
+            else -> {
+                if (m.type == KitType.SERVICE_UPDATE || m.type == KitType.FULL) {
+                    if (!m.has(CONFIG)) throw KitException("В пакете нет config.yaml")
+                }
+                val ref = referenceFile(m)
+                if (!m.has(ref)) throw KitException("В пакете нет $ref")
+            }
+        }
+    }
+
+    private fun warningsOf(m: ApkManifest, existing: KitInfo?, existingRows: Int): List<String> {
+        val out = ArrayList<String>()
+        out += m.notes
+        if (m.type == KitType.SERVICE_UPDATE && existingRows > 0) {
+            out += "Справочник оборудования уже есть (" + Util.pluralRows(existingRows) + ") — он не будет заменён."
+        }
+        val refRows = m.reference?.rows ?: 0
+        if (m.type.replacesReference && refRows > 0 && existingRows > 0 && refRows < existingRows) {
+            out += "В пакете $refRows строк справочника, в текущем — $existingRows: замена уменьшит справочник."
+        }
+        if (!m.has(CONFIG) && existing == null && m.type != KitType.CUSTOM_LIST) {
+            out += "В пакете нет config.yaml — будут настройки по умолчанию."
+        }
+        if (m.type == KitType.CUSTOM_LIST && existing == null) {
+            out += "Справочника нет: сначала примите пакет со справочником (service_update, reference_only или full)."
+        }
+        return out
+    }
+
+    private fun referenceAction(m: ApkManifest, existingRows: Int): ReferenceAction =
+        KitScenario.referenceAction(m.type, existingRows)
+
+    private fun verify(zip: ZipFile, m: ApkManifest, onProgress: (Progress) -> Unit) {
+        onProgress(Progress("Проверка целостности", 0, m.files.size))
+        m.files.forEachIndexed { index, f ->
+            val entry = zip.getEntry(f.name)
+                ?: throw KitException("В пакете нет файла ${f.name}")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            zip.getInputStream(entry).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                    size += n
+                }
+            }
+            if (f.size >= 0 && f.size != size) {
+                throw KitException("Файл ${f.name} повреждён: размер $size вместо ${f.size}")
+            }
+            val actual = Transport.hex(digest.digest())
+            if (!actual.equals(f.sha256, ignoreCase = true)) {
+                throw KitException("Файл ${f.name} повреждён: не совпадает SHA-256")
+            }
+            onProgress(Progress("Проверка целостности", index + 1, m.files.size))
+        }
+    }
+
+    // ------------------------------------------------------------------ применение
+
+    /** Применяет проверенный пакет единой транзакцией. */
+    suspend fun apply(options: Options, onProgress: (Progress) -> Unit): Report = withContext(Dispatchers.IO) {
+        val file = archive?.takeIf { it.exists() } ?: throw KitException("Пакет не проверен — выберите файл заново")
+        val m = manifest ?: throw KitException("Пакет не проверен — выберите файл заново")
+
+        ZipFile(file).use { zip ->
+            verify(zip, m, {})
+            val cipher = cipherFor(m, options.password)
+            val text = { name: String ->
+                val entry = zip.getEntry(name) ?: throw KitException("В пакете нет файла $name")
+                zip.getInputStream(entry).use { String(it.readBytes(), Charsets.UTF_8) }
+            }
+
+            // --- config.yaml (для service_update/full обязателен, иначе остаётся текущий)
+            onProgress(Progress("Чтение настроек"))
+            val configText = if (m.has(CONFIG)) text(CONFIG) else store.activeKitYaml() ?: ""
             val config = try {
                 ConfigParser.parse(configText)
             } catch (e: Exception) {
                 throw KitException("Не удалось разобрать config.yaml: ${e.message}")
             }
 
-            // шапка шаблона (1–2 строки) — колонки реестра
-            onProgress(Progress("Чтение шаблона"))
-            val headers = ArrayList<List<String>>()
-            zip.getEntry("template.xlsx")?.let { entry ->
-                val tf = File(context.cacheDir, "template.xlsx")
-                zip.getInputStream(entry).use { input -> tf.outputStream().use { input.copyTo(it) } }
-                XlsxReader.read(tf) { row, cells ->
-                    if (row <= 2) {
-                        val max = (cells.keys.maxOrNull() ?: -1) + 1
-                        headers.add(List(max) { cells[it] ?: "" })
-                    }
-                }
-            }
-
-            // распаковываем нужные файлы в приватный каталог комплекта
-            val kitDir = File(context.filesDir, "kits/${System.currentTimeMillis()}").apply { mkdirs() }
-            val kitId = manifest.optString("kit_id", UUID.randomUUID().toString())
-            listOf("config.yaml", "template.xlsx", "reference.xlsx", "checklist_templates.yaml", "price_reference.xlsx")
-                .forEach { name ->
-                    zip.getEntry(name)?.let { entry ->
-                        zip.getInputStream(entry).use { input ->
-                            File(kitDir, name).outputStream().use { input.copyTo(it) }
-                        }
-                    }
-                }
-
-            val refFile = File(kitDir, "reference.xlsx")
-            if (!refFile.exists()) throw KitException("В комплекте нет reference.xlsx")
-
-            // справочник: потоковый разбор и запись батчами
-            val kitRowId = UUID.randomUUID().toString()
-            store.clearReference(kitRowId)
-            var header: Map<Int, String> = emptyMap()
-            var batch = ArrayList<RefRow>(500)
-            var total = 0
-            var lastReport = 0L
-
-            fun flush() {
-                if (batch.isNotEmpty()) {
-                    store.insertReference(kitRowId, batch)
-                    batch = ArrayList(500)
-                }
-            }
-
-            XlsxReader.read(refFile) { row, cells ->
-                if (row == 1) {
-                    header = cells
-                    return@read
-                }
-                if (row % 500 == 0) {
-                    flush()
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport > 200) {
-                        lastReport = now
-                        onProgress(Progress("Разбор справочника", row, 0))
-                    }
-                }
-                val byName = { name: String ->
-                    header.entries.firstOrNull { it.value.trim().equals(name, true) }?.key?.let { cells[it] } ?: ""
-                }
-                val serial = byName(config.serialColumn)
-                val pp = byName(config.ppColumn)
-                if (serial.isBlank() && pp.isBlank()) return@read
-                batch.add(
-                    RefRow(
-                        pp = pp,
-                        serial = serial,
-                        type = byName(config.equipmentTypeColumn),
-                        name = byName("Наименование в SAP"),
-                        inv = byName("Инв.номер"),
-                        cost = byName("Остаточная стоимость"),
-                        date = excelDateText(byName("Дата ввода в эксплуатацию")),
-                        place = byName("Местонахождение"),
-                        os = byName("ОС (на балансе/Внесистемный учет)"),
-                        act = byName("акт УИ"),
-                    )
-                )
-                total++
-            }
-            flush()
-
-            // ---- прайс-лист (вендор → модель → состояние → цена)
-            val priceFile = File(kitDir, "price_reference.xlsx")
-            if (priceFile.exists()) {
+            // --- цена и шаблоны моделей (только если комплект создаётся)
+            val createsKit = m.type != KitType.CUSTOM_LIST
+            val priceRows = if (createsKit && m.has(priceFile(m))) {
                 onProgress(Progress("Справочник цен"))
-                parsePrices(priceFile, config)?.let { store.insertPrices(kitRowId, it) }
+                KitSections.prices(text(priceFile(m)), m, config)
+            } else {
+                emptyList()
             }
 
-            // ---- шаблоны моделей (поля + состояние + цена + эталонные фото)
-            val tplFile = File(kitDir, "checklist_templates.yaml")
-            if (tplFile.exists()) {
+            val templates = if (createsKit && m.has(templatesFile(m))) {
                 onProgress(Progress("Шаблоны моделей"))
-                runCatching {
-                    store.insertModelTemplates(kitRowId, parseTemplates(tplFile, File(kitDir, "model_photos")))
-                }.onFailure { store.log("kit", "шаблоны моделей: ${it.message}") }
+                parseTemplates(text(templatesFile(m)))
+            } else {
+                emptyList()
             }
 
-            onProgress(Progress("Применение комплекта"))
-            store.putKit(kitRowId, kitId, manifest.optString("city", ""), configText, kitDir.absolutePath, total)
-            store.log("kit", "Импортирован комплект $kitId (${manifest.optString("city")}), строк: $total")
-            tmp.delete()
+            // --- шапка шаблона реестра (registry_template.csv)
+            val templateHeaders = if (createsKit && m.has(registryTemplateFile(m))) {
+                val table = Csv.parse(text(registryTemplateFile(m)), m.delimiter.firstOrNull())
+                if (table.headers.isEmpty()) emptyList() else listOf(table.headers)
+            } else {
+                store.activeKit()?.templateHeaders ?: emptyList()
+            }
 
-            KitInfo(
-                id = kitRowId,
-                kitId = kitId,
-                city = manifest.optString("city", ""),
-                importedAt = System.currentTimeMillis(),
-                refRows = total,
-                config = config,
-                templateHeaders = headers,
-                dir = kitDir.absolutePath,
+            // --- справочник оборудования
+            val existing = store.activeKit()
+            val existingRows = existing?.let { store.referenceCount(it.id) } ?: 0
+            val action = referenceAction(m, existingRows)
+            var refColumns: List<String> = existing?.refColumns ?: emptyList()
+            var refRows: List<RefRow> = emptyList()
+            if (action == ReferenceAction.REPLACE) {
+                onProgress(Progress("Справочник оборудования"))
+                val parsed = KitSections.reference(text(referenceFile(m)), m, config, cipher) { done, total ->
+                    onProgress(Progress("Справочник оборудования", done, total))
+                }
+                refColumns = parsed.columns
+                refRows = parsed.rows
+            } else if (action == ReferenceAction.CREATE_EMPTY || action == ReferenceAction.KEEP) {
+                val table = Csv.parse(text(referenceFile(m)), m.delimiter.firstOrNull())
+                if (refColumns.isEmpty()) {
+                    refColumns = m.reference?.columns?.takeIf { it.isNotEmpty() } ?: table.headers
+                }
+            }
+
+            // --- произвольный список (custom_list, либо registry.csv внутри full)
+            val listFile = registryFile(m)
+            val registryHeaders = if (m.has(listFile)) {
+                Csv.parse(text(listFile), m.delimiter.firstOrNull()).headers
+            } else {
+                emptyList()
+            }
+
+            onProgress(Progress("Применение пакета"))
+            val kitId = if (createsKit) UUID.randomUUID().toString() else (existing?.id ?: "")
+            val kitDir = if (createsKit) File(context.filesDir, "kits/$kitId").apply { mkdirs() } else null
+            if (kitDir != null) {
+                runCatching {
+                    if (m.has(CONFIG)) File(kitDir, CONFIG).writeText(configText, Charsets.UTF_8)
+                    if (m.has(templatesFile(m))) {
+                        File(kitDir, templatesFile(m)).writeText(text(templatesFile(m)), Charsets.UTF_8)
+                    }
+                    if (m.has(registryTemplateFile(m))) {
+                        File(kitDir, registryTemplateFile(m))
+                            .writeText(text(registryTemplateFile(m)), Charsets.UTF_8)
+                    }
+                }.onFailure { store.log("kit", "не удалось сохранить файлы пакета: ${it.message}") }
+            }
+
+            // шаблоны моделей: эталонные фото пишем в каталог нового комплекта
+            val templateRows = if (kitDir != null && templates.isNotEmpty()) {
+                writeTemplatePhotos(kitDir, templates)
+            } else {
+                emptyList()
+            }
+
+            val parsedRegistry = if (m.has(listFile)) {
+                onProgress(Progress("Реестр из пакета"))
+                KitSections.registry(
+                    text = text(listFile),
+                    manifest = m,
+                    config = config,
+                    cipher = cipher,
+                    headers = registryHeaders,
+                )
+            } else {
+                null
+            }
+
+            val referenceAfter = when (action) {
+                ReferenceAction.REPLACE -> refRows.size
+                ReferenceAction.KEEP -> existingRows
+                ReferenceAction.CREATE_EMPTY -> 0
+                ReferenceAction.NONE -> existingRows
+            }
+
+            // имя реестра имеет смысл только когда в пакете есть registry.csv
+            var registryName = if (parsedRegistry != null) options.registryName else ""
+            var registryRows = 0
+            var registrySkipped = 0
+
+            store.transaction { db ->
+                if (createsKit) {
+                    val keepFrom = if (action == ReferenceAction.KEEP) existing?.id else null
+                    store.putKit(
+                        db = db,
+                        id = kitId,
+                        meta = KitMeta(
+                            kitId = m.kitId,
+                            city = m.city,
+                            configYaml = configText,
+                            dir = kitDir?.absolutePath ?: "",
+                            rows = referenceAfter,
+                            packageType = m.type.raw,
+                            packageLabel = m.typeLabel,
+                            createdAt = m.createdAt,
+                            dictionaryVersion = m.dictionaryVersion,
+                            createdBy = m.createdBy,
+                            refColumns = refColumns,
+                            refEmpty = action == ReferenceAction.CREATE_EMPTY,
+                            templateHeaders = templateHeaders,
+                        ),
+                        keepReferenceFrom = keepFrom,
+                    )
+                    if (refRows.isNotEmpty()) store.insertReference(db, kitId, refRows)
+                    if (priceRows.isNotEmpty()) store.insertPrices(db, kitId, priceRows)
+                    if (templateRows.isNotEmpty()) store.insertModelTemplates(db, kitId, templateRows)
+                }
+
+                if (parsedRegistry != null) {
+                    val open = store.openRegistry()
+                    val target = when {
+                        options.registryMode == RegistryMode.APPEND && open != null -> open
+                        else -> store.createRegistry(
+                            db,
+                            registryName.ifBlank { defaultRegistryName(m) },
+                            kitId,
+                        )
+                    }
+                    registryName = target.name
+                    val existingRecords = store.records(target.id).associateBy { it.serial.trim().uppercase() }
+                    val seen = HashSet<String>()
+                    parsedRegistry.forEach { rec ->
+                        val key = rec.serial.trim().uppercase()
+                        val old = existingRecords[key]
+                        val duplicate = key.isNotEmpty() && (key in seen || old != null)
+                        if (duplicate) {
+                            if (!options.replaceDuplicates || old == null) {
+                                registrySkipped++
+                                return@forEach
+                            }
+                            store.saveRecord(db, rec.copy(id = old.id, registry = target.id))
+                        } else {
+                            store.saveRecord(db, rec.copy(id = UUID.randomUUID().toString(), registry = target.id))
+                        }
+                        if (key.isNotEmpty()) seen += key
+                        registryRows++
+                    }
+                }
+            }
+
+            // старые каталоги комплектов больше не нужны (справочник и шапка — в базе)
+            if (createsKit) {
+                runCatching {
+                    File(context.filesDir, "kits").listFiles()?.forEach { dir ->
+                        if (dir.isDirectory && dir.name != kitId) dir.deleteRecursively()
+                    }
+                }
+            }
+
+            val warnings = ArrayList(warningsOf(m, existing, existingRows))
+            val declaredPrice = m.priceReference?.rows ?: 0
+            if (declaredPrice > 0 && priceRows.size < declaredPrice) {
+                warnings += "Справочник цен: строк $declaredPrice, сохранено ${priceRows.size} — " +
+                    "записи с одинаковыми вендор, модель и состояние объединены."
+            }
+            val report = Report(
+                manifest = m,
+                kit = store.activeKit(),
+                referenceAction = action,
+                referenceRows = referenceAfter,
+                priceRows = priceRows.size,
+                templateModels = templateRows.size,
+                registryRows = registryRows,
+                registrySkipped = registrySkipped,
+                registryName = registryName,
+                warnings = warnings,
             )
+            store.log(
+                "kit",
+                "Принят пакет ${m.kitId} (${m.type.raw}, ${m.city.ifBlank { "без города" }}): " +
+                    report.summary()
+            )
+            file.delete()
+            archive = null
+            manifest = null
+            report
         }
     }
 
-    private fun parsePrices(file: File, config: ConfigParser.Config): List<Store.PriceRow>? {
-        val out = ArrayList<Store.PriceRow>()
-        var header: Map<Int, String> = emptyMap()
-        XlsxReader.read(file) { row, cells ->
-            if (row == config.price.headerRow) {
-                header = cells
-                return@read
+    private fun cipherFor(m: ApkManifest, password: String): Transport.Cipher? {
+        if (!m.needsPassword) return null
+        if (password.isBlank()) throw KitException("Пакет обезличен: введите транспортный пароль")
+        val alphabet = m.anonymization?.alphabet?.takeIf { it.length > 1 } ?: ApkManifest.DEFAULT_ALPHABET
+        val cipher = Transport.Cipher(password, alphabet)
+        if (!cipher.matches(m.passwordHash)) throw KitException("Неверный транспортный пароль")
+        return cipher
+    }
+
+    // ------------------------------------------------------------------ шаблоны
+
+    private class TemplateWithPhotos(val template: Store.ModelTemplate, val photos: List<Pair<Int, String>>)
+
+    private fun parseTemplates(text: String): List<TemplateWithPhotos> {
+        val options = LoaderOptions().apply {
+            maxAliasesForCollections = 2000
+            codePointLimit = 256 * 1024 * 1024
+        }
+        val root = Yaml(SafeConstructor(options)).load<Map<String, Any?>>(text) ?: emptyMap()
+        val list = root["templates"] as? List<*> ?: emptyList<Any?>()
+        val out = ArrayList<TemplateWithPhotos>()
+        list.forEach { item ->
+            val map = item as? Map<*, *> ?: return@forEach
+            val model = map["model"]?.toString()?.trim().orEmpty()
+            if (model.isBlank()) return@forEach
+            val fields = HashMap<String, String>()
+            (map["fields"] as? Map<*, *>)?.forEach { (k, v) -> fields[k.toString()] = yamlText(v) }
+            val photos = ArrayList<Pair<Int, String>>()
+            (map["photos"] as? List<*>)?.forEach { ph ->
+                val pm = ph as? Map<*, *> ?: return@forEach
+                val slot = (pm["slot"] as? Number)?.toInt() ?: return@forEach
+                val data = pm["data"]?.toString() ?: return@forEach
+                photos.add(slot to data)
             }
-            if (row <= config.price.headerRow) return@read
-            fun col(name: String): String =
-                header.entries.firstOrNull { it.value.trim().equals(name, true) }?.key?.let { cells[it] } ?: ""
-            val vendor = col(config.price.vendorColumn).trim()
-            val model = col(config.price.modelColumn).trim()
-            if (vendor.isBlank() && model.isBlank()) return@read
             out.add(
-                Store.PriceRow(
-                    vendor = vendor,
-                    model = model,
-                    condition = col(config.price.conditionColumn).trim(),
-                    price = col(config.price.priceColumn).trim(),
-                    name = col(config.price.nameColumn).trim(),
+                TemplateWithPhotos(
+                    Store.ModelTemplate(
+                        model = model,
+                        type = yamlText(map["equipment_type"]),
+                        fields = fields,
+                        condition = yamlText(map["condition"]),
+                        price = yamlText(map["initial_price"]),
+                        photos = emptyList(),
+                    ),
+                    photos,
                 )
             )
         }
         return out
     }
 
-    /** Значение из YAML как строка; даты — в виде ГГГГ-ММ-ДД. */
+    private fun writeTemplatePhotos(kitDir: File, list: List<TemplateWithPhotos>): List<Store.ModelTemplate> {
+        val photoDir = File(kitDir, "model_photos").apply { mkdirs() }
+        return list.map { item ->
+            val photos = ArrayList<Store.TemplatePhoto>()
+            item.photos.forEach { (slot, data) ->
+                val target = File(photoDir, "ref_${item.template.model.hashCode()}_$slot.jpg")
+                runCatching { target.writeBytes(Base64.decode(data, Base64.DEFAULT)) }
+                if (target.exists() && target.length() > 0) photos.add(Store.TemplatePhoto(slot, target.absolutePath))
+            }
+            item.template.copy(photos = photos)
+        }
+    }
+
     private fun yamlText(v: Any?): String = when (v) {
         null -> ""
         is java.util.Date -> java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
@@ -219,48 +504,29 @@ class KitImporter(private val context: Context, private val store: Store) {
         else -> v.toString()
     }
 
-    private fun parseTemplates(file: File, photoDir: File): List<Store.ModelTemplate> {
-        photoDir.mkdirs()
-        val options = LoaderOptions().apply {
-            maxAliasesForCollections = 2000
-            codePointLimit = 256 * 1024 * 1024
-        }
-        val root = Yaml(SafeConstructor(options)).load<Map<String, Any?>>(file.readText()) ?: emptyMap()
-        val list = root["templates"] as? List<*> ?: emptyList<Any?>()
-        val out = ArrayList<Store.ModelTemplate>()
-        list.forEach { item ->
-            val m = item as? Map<*, *> ?: return@forEach
-            val model = m["model"]?.toString()?.trim().orEmpty()
-            if (model.isBlank()) return@forEach
-            val fields = HashMap<String, String>()
-            (m["fields"] as? Map<*, *>)?.forEach { (k, v) -> fields[k.toString()] = yamlText(v) }
-            val photos = ArrayList<Store.TemplatePhoto>()
-            (m["photos"] as? List<*>)?.forEach { ph ->
-                val pm = ph as? Map<*, *> ?: return@forEach
-                val slot = (pm["slot"] as? Number)?.toInt() ?: return@forEach
-                val data = pm["data"]?.toString() ?: return@forEach
-                val target = File(photoDir, "ref_${model.hashCode()}_$slot.jpg")
-                runCatching { target.writeBytes(Base64.decode(data, Base64.DEFAULT)) }
-                if (target.exists() && target.length() > 0) photos.add(Store.TemplatePhoto(slot, target.absolutePath))
-            }
-            out.add(
-                Store.ModelTemplate(
-                    model = model,
-                    type = yamlText(m["equipment_type"]),
-                    fields = fields,
-                    condition = yamlText(m["condition"]),
-                    price = yamlText(m["initial_price"]),
-                    photos = photos,
-                )
-            )
-        }
-        return out
+    private fun defaultRegistryName(m: ApkManifest): String {
+        val city = m.city.ifBlank { "Реестр" }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
+            .format(java.util.Date())
+        return "Реестр_${city}_$stamp"
     }
 
-    private fun sha256(bytes: ByteArray): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(bytes).joinToString("") { "%02x".format(it) }
-    }
+    // ------------------------------------------------------------------ служебное
+
+    private fun referenceFile(m: ApkManifest): String =
+        m.reference?.file?.ifBlank { REFERENCE } ?: REFERENCE
+
+    private fun priceFile(m: ApkManifest): String =
+        m.priceReference?.file?.ifBlank { PRICE } ?: PRICE
+
+    private fun templatesFile(m: ApkManifest): String =
+        m.templates?.file?.ifBlank { TEMPLATES } ?: TEMPLATES
+
+    private fun registryTemplateFile(m: ApkManifest): String =
+        m.registryTemplate?.file?.ifBlank { REGISTRY_TEMPLATE } ?: REGISTRY_TEMPLATE
+
+    private fun registryFile(m: ApkManifest): String =
+        m.registry?.file?.ifBlank { REGISTRY } ?: REGISTRY
 
     private fun compareVersions(a: String, b: String): Int {
         val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
@@ -275,5 +541,13 @@ class KitImporter(private val context: Context, private val store: Store) {
 
     companion object {
         val APP_VERSION: String = BuildConfig.VERSION_NAME
+
+        const val MANIFEST = "manifest.json"
+        const val CONFIG = "config.yaml"
+        const val REFERENCE = "reference.csv"
+        const val PRICE = "price_reference.csv"
+        const val TEMPLATES = "checklist_templates.yaml"
+        const val REGISTRY_TEMPLATE = "registry_template.csv"
+        const val REGISTRY = "registry.csv"
     }
 }

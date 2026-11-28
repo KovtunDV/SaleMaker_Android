@@ -994,10 +994,41 @@ private val CYR_TO_LAT = mapOf(
 /** Только латиница и цифры, без пробелов и разделителей. */
 private fun normalizeSerial(value: String, extras: String): String {
     val allowedExtras = extras.filter { !it.isLetterOrDigit() && !it.isWhitespace() }.toSet()
-    return value.map { CYR_TO_LAT[it] ?: it }
+    val normalized = value.map { CYR_TO_LAT[it] ?: it }
         .filter { it.isLetterOrDigit() || it in allowedExtras }
         .joinToString("")
         .uppercase()
+    return fixLetterO(normalized)
+}
+
+/**
+ * В серийных номерах буква O почти всегда означает цифру 0:
+ * если слева или справа от неё стоит цифра, это ноль, а не буква.
+ * Одиночная буква O (например, в буквенном префиксе) остаётся буквой.
+ *
+ * Цепочки вида «OO2» тоже превращаются в «002»: правило применяется,
+ * пока в строке есть изменения.
+ */
+internal fun fixLetterO(value: String): String {
+    if (value.length < 2 || value.none { it == 'O' }) return value
+    var current = value
+    // каждая замена может сделать соседнюю O «рядом с цифрой» — повторяем до стабилизации
+    repeat(value.length) {
+        val chars = current.toCharArray()
+        var changed = false
+        for (i in chars.indices) {
+            if (chars[i] != 'O') continue
+            val leftDigit = i > 0 && chars[i - 1].isDigit()
+            val rightDigit = i < chars.lastIndex && chars[i + 1].isDigit()
+            if (leftDigit || rightDigit) {
+                chars[i] = '0'
+                changed = true
+            }
+        }
+        if (!changed) return current
+        current = String(chars)
+    }
+    return current
 }
 
 private val SERIAL_LABEL = Regex(

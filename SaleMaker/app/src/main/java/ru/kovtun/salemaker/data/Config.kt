@@ -98,6 +98,18 @@ object ConfigParser {
         }
 
         fun semantic(key: String): Semantic? = semantics.firstOrNull { it.key == key }
+
+        /**
+         * Слоты фото для типа оборудования: свои у найденного чек-листа,
+         * иначе общие (первый чек-лист, где они заданы).
+         *
+         * Обязательность слота берётся строго из конфигурации этого чек-листа:
+         * у «Монитор» фото 3 может быть необязательным, хотя у «ПК» — обязательное.
+         */
+        fun photoSlotsFor(type: String?): List<PhotoSlot> {
+            val own = checklistFor(type)?.photoSlots.orEmpty()
+            return own.ifEmpty { photoSlots }
+        }
     }
 
     fun parse(text: String): Config {

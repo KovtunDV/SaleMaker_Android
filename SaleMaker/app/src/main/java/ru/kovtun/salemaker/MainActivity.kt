@@ -766,8 +766,12 @@ fun WorkScreen(
 
     // неполные карточки подсвечиваются жёлтым и не дают молча сформировать реестр
     val config = kit?.config
-    val incompleteIds = remember(records, config) {
-        records.filter { Completeness.problems(it, config).isNotEmpty() }.map { it.id }.toSet()
+    val chainMode = Completeness.chainMode(context)
+    val incompleteIds = remember(records, config, chainMode) {
+        records.filter { rec ->
+            Completeness.problems(rec, config, Completeness.chainRequired(chainMode, config, rec.type))
+                .isNotEmpty()
+        }.map { it.id }.toSet()
     }
 
     fun openOrCreate(row: ru.kovtun.salemaker.data.RefRow) {
@@ -968,8 +972,11 @@ fun WorkScreen(
             } else {
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(records) { rec ->
-                        val problems = remember(rec.id, rec.updatedAt, config) {
-                            Completeness.problems(rec, config)
+                        val problems = remember(rec.id, rec.updatedAt, config, chainMode) {
+                            Completeness.problems(
+                                rec, config,
+                                Completeness.chainRequired(chainMode, config, rec.type)
+                            )
                         }
                         Card(
                             Modifier.fillMaxWidth().clickable { onOpenCard(rec.id) },

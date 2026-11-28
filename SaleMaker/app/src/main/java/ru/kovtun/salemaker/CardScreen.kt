@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import ru.kovtun.salemaker.data.Completeness
 import ru.kovtun.salemaker.data.ConfigParser
 import ru.kovtun.salemaker.data.KitInfo
 import ru.kovtun.salemaker.data.PhotoFile
@@ -565,7 +566,8 @@ fun CardScreen(
                         store.saveRecord(rec)
                         store.log("record", "Сохранена запись ${rec.serial}")
                         errors = emptyList()
-                        val missing = validate(rec, config, checklist)
+                        val chain = Completeness.chainRequired(Completeness.chainMode(context), config, rec.type)
+                        val missing = validate(rec, config, checklist, chain)
                         if (missing.isEmpty()) onBack() else savedWarnings = missing
                     },
                     modifier = Modifier.weight(1f)
@@ -1030,21 +1032,27 @@ private fun validate(
     rec: Record,
     config: ConfigParser.Config?,
     checklist: ConfigParser.Checklist?,
+    chainRequired: Boolean,
 ): List<String> {
     val out = ArrayList<String>()
     if (rec.serial.isBlank()) out.add("Не указан серийный номер")
     if (rec.type.isBlank()) out.add("Не выбран тип оборудования")
-    // связка вендор → модель → состояние обязательна
-    if (rec.checklist["manufacturer"].orEmpty().isBlank()) out.add("Не выбран вендор")
-    if (rec.checklist["model"].orEmpty().isBlank()) out.add("Не выбрана модель")
-    if (rec.condition.isBlank()) out.add("Не выбрано состояние ТМЦ")
+    // связка вендор → модель → состояние: по настройке приложения, иначе по конфигурации
+    if (chainRequired) {
+        if (rec.checklist["manufacturer"].orEmpty().isBlank()) out.add("Не выбран вендор")
+        if (rec.checklist["model"].orEmpty().isBlank()) out.add("Не выбрана модель")
+        if (rec.condition.isBlank()) out.add("Не выбрано состояние ТМЦ")
+    }
     if (config != null) {
         if (checklist != null) {
-            checklist.fields.filter { it.required }.forEach { f ->
-                if (rec.checklist[f.id].isNullOrBlank()) out.add("Не заполнено: ${f.label}")
-            }
+            checklist.fields
+                .filter { it.required && it.id !in Completeness.CHAIN_FIELDS }
+                .forEach { f ->
+                    if (rec.checklist[f.id].isNullOrBlank()) out.add("Не заполнено: ${f.label}")
+                }
         }
-        config.photoSlots.filter { it.required }.forEach { s ->
+        // обязательность фото — строго по чек-листу этого типа оборудования
+        config.photoSlotsFor(rec.type).filter { it.required }.forEach { s ->
             if (rec.photos[s.slot] == null) out.add("Нет обязательного фото ${s.slot} (${s.hint})")
         }
     }

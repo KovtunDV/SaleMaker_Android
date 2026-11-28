@@ -108,8 +108,8 @@ class PackageBuilder(private val context: Context, private val store: Store) {
                 }
             }
 
-            // фотографии
-            config.photoSlots.forEach { slot ->
+            // фотографии: колонки шаблона берём из чек-листа этого типа, если он их задаёт
+            config.photoSlotsFor(rec.type).forEach { slot ->
                 val photo = rec.photos[slot.slot] ?: return@forEach
                 val cellValue = if (config.apk.photoCellMode == "fullpath") "photos/${photo.file}" else photo.file
                 putExact(slot.excelColumn, cellValue)

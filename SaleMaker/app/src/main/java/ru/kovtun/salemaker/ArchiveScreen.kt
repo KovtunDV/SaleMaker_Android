@@ -121,7 +121,10 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit, onOpenCard: (String) -> Unit
             error = "Реестр пуст — пакет формировать не из чего"
             return
         }
-        val problems = Completeness.incomplete(records, kit.config)
+        val mode = Completeness.chainMode(context)
+        val problems = Completeness.incomplete(records, kit.config) { rec ->
+            Completeness.chainRequired(mode, kit.config, rec.type)
+        }
         if (problems.isNotEmpty()) {
             check = BuildCheck(reg, resend, problems)
             return
@@ -153,7 +156,10 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit, onOpenCard: (String) -> Unit
                 val openCount = remember(open.id) { store.records(open.id).size }
                 val openProblems = remember(open.id) {
                     val cfg = store.activeKit()?.config
-                    Completeness.incomplete(store.records(open.id), cfg)
+                    val mode = Completeness.chainMode(context)
+                    Completeness.incomplete(store.records(open.id), cfg) { rec ->
+                        Completeness.chainRequired(mode, cfg, rec.type)
+                    }
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF123A2A))) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -595,9 +601,32 @@ private fun AppOptionsTab(store: Store) {
         }
         Text(
             "Взведено — реестр на отправку не формируется, пока в карточках не заполнены " +
-                "обязательные поля: вендор, модель, состояние, обязательные поля чек-листа " +
-                "и обязательные фото. Снято — реестр формируется с предупреждением: " +
+                "обязательные поля чек-листа (и обязательные фото этого чек-листа). " +
+                "Снято — реестр формируется с предупреждением: " +
                 "приложение перечислит неполные карточки, тап по карточке открывает её на дозаполнение.",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+
+        Spacer(Modifier.height(4.dp))
+        Text("Связка «вендор → модель → состояние»", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        val chainMode = values[Completeness.KEY_CHAIN] ?: Completeness.CHAIN_CONFIG
+        listOf(
+            Completeness.CHAIN_CONFIG to "По настройкам чек-листа",
+            Completeness.CHAIN_ON to "Требовать всегда",
+            Completeness.CHAIN_OFF to "Не требовать",
+        ).forEach { (mode, label) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.RadioButton(
+                    selected = chainMode == mode,
+                    onClick = { put(Completeness.KEY_CHAIN, mode) }
+                )
+                Text(label, fontSize = 13.sp)
+            }
+        }
+        Text(
+            "Настройка приоритетнее конфигурации. «По настройкам чек-листа» — связка обязательна, " +
+                "только если в чек-листе поля «Производитель» и «Модель» помечены обязательными. " +
+                "Остальные поля и фото проверяются строго по конфигурации чек-листа выбранного типа.",
             fontSize = 11.sp, color = Color(0xFF8FA6C4)
         )
 

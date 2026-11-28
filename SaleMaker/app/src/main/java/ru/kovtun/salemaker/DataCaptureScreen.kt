@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import ru.kovtun.salemaker.data.AutoField
 import ru.kovtun.salemaker.data.AutoFill
 import ru.kovtun.salemaker.data.AutoFillSource
+import ru.kovtun.salemaker.data.DataLists
 import ru.kovtun.salemaker.data.DataTables
 import ru.kovtun.salemaker.data.DataTemplates
 import ru.kovtun.salemaker.data.KitInfo
@@ -110,6 +111,7 @@ fun DataCaptureScreen(
     kit: KitInfo?,
     onBack: () -> Unit,
     onScanCell: (row: Int, col: Int, sequential: Boolean) -> Unit,
+    onOpenList: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
@@ -652,6 +654,8 @@ fun DataCaptureScreen(
 
     if (showOpen) {
         val saved = remember(t) { DataTables.list(context) }
+        val drafts = saved.filter { it.kind != DataTables.KIND_LIST }
+        val lists = saved.filter { it.kind == DataTables.KIND_LIST }
         AlertDialog(
             onDismissRequest = { showOpen = false },
             title = { Text("Открыть на дополнение") },
@@ -663,38 +667,44 @@ fun DataCaptureScreen(
                         Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        saved.forEach { e ->
-                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(e.name, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            "Столбцов: ${e.cols} · строк: ${e.rows} · " +
-                                                SimpleDateFormat("dd.MM.yy HH:mm", Locale("ru")).format(Date(e.updatedAt)) +
-                                                if (e.inFolder) " · в папке" else "",
-                                            fontSize = 10.sp, color = MUTED
-                                        )
+                        if (drafts.isNotEmpty()) {
+                            Text("Таблицы сбора данных", fontSize = 11.sp, color = MUTED)
+                        }
+                        drafts.forEach { e ->
+                            TableEntryCard(
+                                entry = e,
+                                context = context,
+                                onOpen = {
+                                    if (DataTables.open(context, e.id)) {
+                                        resolver.clear()
+                                        DataDraft.save(context)
+                                        message = "Открыта таблица «${e.name}» — можно дополнять"
+                                    } else {
+                                        message = "Не удалось открыть таблицу"
                                     }
-                                    TextButton(onClick = {
-                                        if (DataTables.open(context, e.id)) {
-                                            resolver.clear()
-                                            DataDraft.save(context)
-                                            message = "Открыта таблица «${e.name}» — можно дополнять"
-                                        } else {
-                                            message = "Не удалось открыть таблицу"
-                                        }
-                                        showOpen = false
-                                        tick++
-                                    }) { Text("Открыть", fontSize = 11.sp) }
-                                    TextButton(onClick = {
-                                        DataTables.delete(context, e.id)
-                                        tick++
-                                    }) { Text("✕", fontSize = 12.sp, color = DUP) }
-                                }
-                            }
+                                    showOpen = false
+                                    tick++
+                                },
+                                onDelete = { tick++ },
+                            )
+                        }
+                        if (lists.isNotEmpty()) {
+                            Text(
+                                "Загруженные списки (из пакетов АПК)",
+                                fontSize = 11.sp, color = MUTED
+                            )
+                        }
+                        lists.forEach { e ->
+                            TableEntryCard(
+                                entry = e,
+                                context = context,
+                                openLabel = "Открыть список",
+                                onOpen = {
+                                    showOpen = false
+                                    onOpenList(e.id)
+                                },
+                                onDelete = { tick++ },
+                            )
                         }
                     }
                 }
@@ -1435,6 +1445,39 @@ private fun AutoFillDialog(
                     )
                     Text("Таблица Excel / CSV", fontSize = 12.sp)
                 }
+                // загруженные списки из пакетов АПК: тот же табличный источник, но файл уже в приложении
+                val savedLists = remember { DataLists.lists(context) }
+                if (source == AutoFill.SOURCE_TABLE && savedLists.isNotEmpty()) {
+                    Text("Загруженные списки", fontSize = 11.sp, color = MUTED)
+                    savedLists.take(5).forEach { entry ->
+                        val listFileName = entry.name + ".csv"
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                uri = android.net.Uri.fromFile(DataTables.csvFile(context, entry.id)).toString()
+                                fileName = listFileName
+                                sheet = ""
+                                searchColumns = emptyList()
+                                fields = emptyList()
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = fileName == listFileName,
+                                onClick = {
+                                    uri = android.net.Uri.fromFile(DataTables.csvFile(context, entry.id)).toString()
+                                    fileName = listFileName
+                                    sheet = ""
+                                    searchColumns = emptyList()
+                                    fields = emptyList()
+                                }
+                            )
+                            Text(
+                                "${entry.name} (" + Util.pluralRows(entry.rows) + ")",
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
                 if (source == AutoFill.SOURCE_TABLE) {
                     OutlinedButton(
                         onClick = {
@@ -1573,6 +1616,38 @@ private fun AutoFillDialog(
             }
         }
     )
+}
+
+/** Карточка сохранённой таблицы в списке «Открыть на дополнение». */
+@Composable
+private fun TableEntryCard(
+    entry: DataTables.Entry,
+    context: android.content.Context,
+    openLabel: String = "Открыть",
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(entry.name, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Столбцов: ${entry.cols} · строк: ${entry.rows} · " +
+                        SimpleDateFormat("dd.MM.yy HH:mm", Locale("ru")).format(Date(entry.updatedAt)) +
+                        if (entry.inFolder) " · в папке" else "",
+                    fontSize = 10.sp, color = MUTED
+                )
+            }
+            TextButton(onClick = onOpen) { Text(openLabel, fontSize = 11.sp) }
+            TextButton(onClick = {
+                DataTables.delete(context, entry.id)
+                onDelete()
+            }) { Text("✕", fontSize = 12.sp, color = DUP) }
+        }
+    }
 }
 
 /** Имя выбранного документа для подписи в настройках. */

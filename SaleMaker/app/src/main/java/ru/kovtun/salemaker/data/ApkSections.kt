@@ -101,67 +101,36 @@ internal object KitSections {
         return out
     }
 
-    // ------------------------------------------------------------------ реестр
+    // ------------------------------------------------------------------ список
+
+    class ParsedList(val columns: List<String>, val rows: List<List<String>>)
 
     /**
-     * Произвольный список: колонки сопоставляются по порядку из `registry.columns`,
-     * при совпадении имён — по позиции, а не по первому имени.
+     * Произвольный список (`registry.csv`) — таблица как есть, без превращения в записи реестра.
+     * Колонки берутся из заголовка CSV (или `registry.columns` манифеста), обезличенные
+     * значения восстанавливаются, строки выравниваются по числу колонок.
      */
-    fun registry(
-        text: String,
-        manifest: ApkManifest,
-        config: ConfigParser.Config,
-        cipher: Transport.Cipher?,
-        headers: List<String> = emptyList(),
-    ): List<Record> {
+    fun list(text: String, manifest: ApkManifest, cipher: Transport.Cipher?): ParsedList {
         val section = manifest.registry
-        var index = ColumnIndex(headers, section?.columns)
+        var columns: List<String> = section?.columns.orEmpty()
+        var index = ColumnIndex(columns)
         var masked: Set<Int> = emptySet()
-        val records = ArrayList<Record>()
-        var parsed = headers
+        val rows = ArrayList<List<String>>()
         Csv.forEachRow(
             text = text,
             delimiter = manifest.delimiter.firstOrNull(),
             onHeader = { csvHeaders ->
-                if (csvHeaders.isNotEmpty()) parsed = csvHeaders
-                index = ColumnIndex(parsed, section?.columns)
+                if (csvHeaders.isNotEmpty()) columns = csvHeaders
+                index = ColumnIndex(columns, section?.columns)
                 masked = maskedPositions(index, manifest.anonymizedFor(section))
             },
             onRow = { number, raw ->
                 val cells = restoreRow(raw, masked, cipher, number)
-                fun pick(vararg names: String): String {
-                    names.forEach { name ->
-                        val p = index.indexOf(name)
-                        if (p >= 0 && p < cells.size) return cells[p].trim()
-                    }
-                    return ""
-                }
-                val serial = pick("Серийный номер")
-                val pp = pick(config.ppColumn, "Номер по п/п на устройстве")
-                if (serial.isBlank() && pp.isBlank()) return@forEachRow
-                val type = pick(config.equipmentTypeColumn, "Тип оборудования")
-                val checklist = HashMap<String, String>()
-                config.checklistFor(type)?.fields?.forEach { field ->
-                    val value = pick(field.label.ifBlank { field.id })
-                    if (value.isNotEmpty()) checklist[field.id] = value
-                }
-                records.add(
-                    Record(
-                        id = java.util.UUID.randomUUID().toString(),
-                        registry = "",
-                        serial = serial,
-                        pp = pp,
-                        type = type,
-                        name = pick("Наименование в SAP"),
-                        inv = pick("Инв.номер"),
-                        checklist = checklist,
-                        condition = pick("Качество оборудования", "Состояние ТМЦ"),
-                        price = pick("ЦЕНА реализации", "Начальная цена"),
-                    )
-                )
+                if (cells.all { it.isBlank() }) return@forEachRow
+                rows.add(List(columns.size) { cells.getOrElse(it) { "" } })
             },
         )
-        return records
+        return ParsedList(columns, rows)
     }
 
     // ------------------------------------------------------------------ общее

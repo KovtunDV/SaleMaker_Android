@@ -29,13 +29,13 @@ class KitImporter(private val context: Context, private val store: Store) {
 
     class KitException(message: String) : Exception(message)
 
-    enum class RegistryMode { NEW, APPEND }
+    enum class ListMode { NEW, APPEND }
 
     data class Options(
         val password: String = "",
-        val registryMode: RegistryMode = RegistryMode.NEW,
-        val replaceDuplicates: Boolean = false,
-        val registryName: String = "",
+        /** Произвольный список: новая таблица или дополнение существующей с тем же именем. */
+        val listMode: ListMode = ListMode.NEW,
+        val listName: String = "",
     )
 
     /** Итог проверки пакета: показывается оператору до каких-либо изменений. */
@@ -47,6 +47,10 @@ class KitImporter(private val context: Context, private val store: Store) {
         val existingKit: KitInfo?,
         val existingReference: Int,
         val referenceAction: ReferenceAction,
+        /** Название таблицы, если в пакете произвольный список. */
+        val suggestedListName: String,
+        /** Уже сохранённая таблица с таким названием (для «дополнить»). */
+        val existingList: DataTables.Entry?,
         val warnings: List<String>,
     )
 
@@ -57,9 +61,12 @@ class KitImporter(private val context: Context, private val store: Store) {
         val referenceRows: Int,
         val priceRows: Int,
         val templateModels: Int,
-        val registryRows: Int,
-        val registrySkipped: Int,
-        val registryName: String,
+        /** Куда сохранён произвольный список: таблица «Сбора данных». */
+        val listName: String,
+        val listRows: Int,
+        val listCols: Int,
+        val listTotalRows: Int,
+        val listInFolder: Boolean,
         val warnings: List<String>,
     ) {
         /** Краткий текст для журнала и экрана. */
@@ -69,9 +76,11 @@ class KitImporter(private val context: Context, private val store: Store) {
             if (referenceRows > 0) append(" (" + Util.pluralRows(referenceRows) + ")")
             if (priceRows > 0) append(", цен: $priceRows")
             if (templateModels > 0) append(", шаблонов: $templateModels")
-            if (registryName.isNotBlank()) {
-                append(", в реестр «").append(registryName).append("» записей: ").append(registryRows)
-                if (registrySkipped > 0) append(" (пропущено дублей: $registrySkipped)")
+            if (listName.isNotBlank()) {
+                append(", в таблицы: «").append(listName).append("» +")
+                append(Util.pluralRows(listRows))
+                append(" (").append(listCols).append(" колонок, всего ")
+                append(Util.pluralRows(listTotalRows)).append(")")
             }
         }
     }
@@ -128,6 +137,8 @@ class KitImporter(private val context: Context, private val store: Store) {
 
             archive = tmp
             manifest = parsed
+            val listFile = registryFile(parsed)
+            val suggestedList = if (parsed.has(listFile)) defaultListName(parsed) else ""
             Inspection(
                 manifest = parsed,
                 files = parsed.files,
@@ -136,6 +147,8 @@ class KitImporter(private val context: Context, private val store: Store) {
                 existingKit = existing,
                 existingReference = existingRows,
                 referenceAction = action,
+                suggestedListName = suggestedList,
+                existingList = if (suggestedList.isBlank()) null else DataLists.findByName(context, suggestedList),
                 warnings = warningsOf(parsed, existing, existingRows),
             )
         } catch (e: Throwable) {
@@ -277,12 +290,14 @@ class KitImporter(private val context: Context, private val store: Store) {
                 }
             }
 
-            // --- произвольный список (custom_list, либо registry.csv внутри full)
+            // --- произвольный список (custom_list, либо registry.csv внутри full):
+            // это таблица «Сбора данных», записи реестра из неё не создаются
             val listFile = registryFile(m)
-            val registryHeaders = if (m.has(listFile)) {
-                Csv.parse(text(listFile), m.delimiter.firstOrNull()).headers
+            val parsedList = if (m.has(listFile)) {
+                onProgress(Progress("Произвольный список"))
+                KitSections.list(text(listFile), m, cipher)
             } else {
-                emptyList()
+                null
             }
 
             onProgress(Progress("Применение пакета"))
@@ -308,30 +323,12 @@ class KitImporter(private val context: Context, private val store: Store) {
                 emptyList()
             }
 
-            val parsedRegistry = if (m.has(listFile)) {
-                onProgress(Progress("Реестр из пакета"))
-                KitSections.registry(
-                    text = text(listFile),
-                    manifest = m,
-                    config = config,
-                    cipher = cipher,
-                    headers = registryHeaders,
-                )
-            } else {
-                null
-            }
-
             val referenceAfter = when (action) {
                 ReferenceAction.REPLACE -> refRows.size
                 ReferenceAction.KEEP -> existingRows
                 ReferenceAction.CREATE_EMPTY -> 0
                 ReferenceAction.NONE -> existingRows
             }
-
-            // имя реестра имеет смысл только когда в пакете есть registry.csv
-            var registryName = if (parsedRegistry != null) options.registryName else ""
-            var registryRows = 0
-            var registrySkipped = 0
 
             store.transaction { db ->
                 if (createsKit) {
@@ -360,37 +357,64 @@ class KitImporter(private val context: Context, private val store: Store) {
                     if (priceRows.isNotEmpty()) store.insertPrices(db, kitId, priceRows)
                     if (templateRows.isNotEmpty()) store.insertModelTemplates(db, kitId, templateRows)
                 }
+            }
 
-                if (parsedRegistry != null) {
-                    val open = store.openRegistry()
-                    val target = when {
-                        options.registryMode == RegistryMode.APPEND && open != null -> open
-                        else -> store.createRegistry(
-                            db,
-                            registryName.ifBlank { defaultRegistryName(m) },
-                            kitId,
+            // список сохраняется вне транзакции БД: это файлы и индекс таблиц
+            var listName = ""
+            var listImported = 0
+            var listCols = 0
+            var listTotal = 0
+            var listInFolder = false
+            if (parsedList != null && parsedList.columns.isNotEmpty()) {
+                onProgress(Progress("Сохранение таблицы"))
+                val baseName = options.listName.trim().ifBlank { defaultListName(m) }
+                val existingList = DataLists.findByName(context, baseName)
+                val now = System.currentTimeMillis()
+                val saved = if (options.listMode == ListMode.APPEND) {
+                    val target = existingList?.let { entry -> DataLists.load(context, entry.id) }
+                    if (target == null) {
+                        DataLists.save(
+                            context,
+                            DataList(
+                                id = DataList.newId(),
+                                name = baseName,
+                                columns = parsedList.columns,
+                                rows = parsedList.rows,
+                                sourceFile = listFile,
+                                kitId = m.kitId,
+                                importedAt = now,
+                            )
+                        )
+                    } else {
+                        DataLists.save(
+                            context,
+                            target.copy(
+                                rows = target.rows + parsedList.rows,
+                                kitId = m.kitId,
+                                sourceFile = listFile,
+                            )
                         )
                     }
-                    registryName = target.name
-                    val existingRecords = store.records(target.id).associateBy { it.serial.trim().uppercase() }
-                    val seen = HashSet<String>()
-                    parsedRegistry.forEach { rec ->
-                        val key = rec.serial.trim().uppercase()
-                        val old = existingRecords[key]
-                        val duplicate = key.isNotEmpty() && (key in seen || old != null)
-                        if (duplicate) {
-                            if (!options.replaceDuplicates || old == null) {
-                                registrySkipped++
-                                return@forEach
-                            }
-                            store.saveRecord(db, rec.copy(id = old.id, registry = target.id))
-                        } else {
-                            store.saveRecord(db, rec.copy(id = UUID.randomUUID().toString(), registry = target.id))
-                        }
-                        if (key.isNotEmpty()) seen += key
-                        registryRows++
-                    }
+                } else {
+                    DataLists.save(
+                        context,
+                        DataList(
+                            id = DataList.newId(),
+                            name = uniqueListName(context, baseName),
+                            columns = parsedList.columns,
+                            rows = parsedList.rows,
+                            sourceFile = listFile,
+                            kitId = m.kitId,
+                            importedAt = now,
+                        )
+                    )
                 }
+                val stored = DataLists.load(context, saved.id)
+                listName = saved.name
+                listImported = parsedList.rows.size
+                listCols = parsedList.columns.size
+                listTotal = stored?.rows?.size ?: parsedList.rows.size
+                listInFolder = saved.inFolder
             }
 
             // старые каталоги комплектов больше не нужны (справочник и шапка — в базе)
@@ -415,9 +439,11 @@ class KitImporter(private val context: Context, private val store: Store) {
                 referenceRows = referenceAfter,
                 priceRows = priceRows.size,
                 templateModels = templateRows.size,
-                registryRows = registryRows,
-                registrySkipped = registrySkipped,
-                registryName = registryName,
+                listName = listName,
+                listRows = listImported,
+                listCols = listCols,
+                listTotalRows = listTotal,
+                listInFolder = listInFolder,
                 warnings = warnings,
             )
             store.log(
@@ -504,11 +530,28 @@ class KitImporter(private val context: Context, private val store: Store) {
         else -> v.toString()
     }
 
-    private fun defaultRegistryName(m: ApkManifest): String {
-        val city = m.city.ifBlank { "Реестр" }
-        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US)
-            .format(java.util.Date())
-        return "Реестр_${city}_$stamp"
+    /** Имя таблицы для произвольного списка: «Список_Мурманск_2026-11-28_16-53». */
+    private fun defaultListName(m: ApkManifest): String {
+        val city = m.city.ifBlank { "Пакет" }
+        val stamp = m.createdAt
+            .take(16)
+            .replace('T', '_')
+            .replace(':', '-')
+            .takeIf { Regex("""^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}$""").matches(it) }
+            ?: java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US).format(java.util.Date())
+        return "Список_${city}_$stamp"
+    }
+
+    /** Свободное имя таблицы: «Имя», «Имя (2)», «Имя (3)»… */
+    private fun uniqueListName(context: Context, base: String): String {
+        if (DataLists.findByName(context, base) == null) return base
+        var index = 2
+        while (index < 1000) {
+            val candidate = "$base ($index)"
+            if (DataLists.findByName(context, candidate) == null) return candidate
+            index++
+        }
+        return "$base ${System.currentTimeMillis()}"
     }
 
     // ------------------------------------------------------------------ служебное

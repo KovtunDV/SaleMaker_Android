@@ -20,11 +20,22 @@ import java.util.UUID
  * Таблица всегда пишется во внутреннюю память приложения (`files/data_tables/<id>.json`),
  * а если в настройках выбрана папка хранения — дублируется туда как `<Имя>.csv` (данные)
  * и `<Имя>.json` (полная модель: столбцы, автоподстановка, флажки дублей).
+ *
+ * В одном списке лежат два вида таблиц:
+ * - [KIND_DRAFT] — таблица, набранная в «Сборе данных» (до 3 входных столбцов + автозаполнение);
+ * - [KIND_LIST] — загруженный произвольный список (`registry.csv` из пакета АПК),
+ *   у него произвольное число колонок (см. [DataLists]).
  */
 object DataTables {
 
     private const val PREFS = "data_tables"
     private const val KEY_INDEX = "index"
+
+    /** Таблица, набранная в «Сборе данных». */
+    const val KIND_DRAFT = "draft"
+
+    /** Загруженный произвольный список (таблица из пакета АПК). */
+    const val KIND_LIST = "list"
 
     data class Entry(
         val id: String,
@@ -33,6 +44,7 @@ object DataTables {
         val rows: Int,
         val updatedAt: Long,
         val inFolder: Boolean,
+        val kind: String = KIND_DRAFT,
     )
 
     data class SaveResult(val id: String, val name: String, val inFolder: Boolean, val folderLabel: String)
@@ -120,6 +132,16 @@ object DataTables {
 
     private fun dir(context: Context): File = File(context.filesDir, "data_tables").apply { mkdirs() }
 
+    /** Файл модели таблицы во внутренней памяти. */
+    fun modelFile(context: Context, id: String): File = File(dir(context), "$id.json")
+
+    /** CSV-копия таблицы во внутренней памяти. */
+    fun csvFile(context: Context, id: String): File = File(dir(context), "$id.csv")
+
+    /** Запись файла в рабочий каталог из настроек (если он выбран). */
+    fun writeFileToFolder(context: Context, displayName: String, mime: String, bytes: ByteArray): Boolean =
+        writeToFolder(context, displayName, mime, bytes)
+
     fun sanitize(name: String): String =
         name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.').ifBlank { "Таблица" }
 
@@ -150,11 +172,24 @@ object DataTables {
                         rows = o.optInt("rows", 0),
                         updatedAt = o.optLong("updated", 0),
                         inFolder = o.optBoolean("inFolder", false),
+                        kind = o.optString("kind", KIND_DRAFT).ifBlank { KIND_DRAFT },
                     )
                 )
             }
         }
         return out.sortedByDescending { it.updatedAt }
+    }
+
+    /** Добавляет или заменяет запись в списке таблиц (по id). */
+    fun putEntry(context: Context, entry: Entry) {
+        val entries = list(context).filter { it.id != entry.id }.toMutableList()
+        entries.add(entry)
+        putIndex(context, entries)
+    }
+
+    /** Убирает таблицу из списка (файлы удаляются отдельно). */
+    fun removeEntry(context: Context, id: String) {
+        putIndex(context, list(context).filter { it.id != id })
     }
 
     private fun putIndex(context: Context, entries: List<Entry>) {
@@ -168,6 +203,7 @@ object DataTables {
                     put("rows", e.rows)
                     put("updated", e.updatedAt)
                     put("inFolder", e.inFolder)
+                    put("kind", e.kind)
                 }
             )
         }
@@ -213,7 +249,7 @@ object DataTables {
         }
 
         val entries = list(context).filter { it.id != id }.toMutableList()
-        entries.add(Entry(id, name, DataDraft.cols, DataDraft.rows.size, DataDraft.updatedAt, inFolder))
+        entries.add(Entry(id, name, DataDraft.cols, DataDraft.rows.size, DataDraft.updatedAt, inFolder, KIND_DRAFT))
         putIndex(context, entries)
         return SaveResult(id, name, inFolder, folder)
     }

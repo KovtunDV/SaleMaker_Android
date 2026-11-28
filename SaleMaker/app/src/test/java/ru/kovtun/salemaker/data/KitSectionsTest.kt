@@ -99,42 +99,50 @@ class KitSectionsTest {
         assertEquals("Принтер HP", parsed.rows[0].name)
     }
 
+    // ------------------------------------------------------------ произвольный список
+
     @Test
-    fun registryMapsCoreFieldsAndChecklistByLabel() {
+    fun listKeepsAllColumnsAndValues() {
         val m = manifest(type = "custom_list")
         val csv = "Серийный номер;Тип оборудования;Инв.номер;Наименование в SAP;" +
             "Качество оборудования;ЦЕНА реализации;Производитель;Диагональ\r\n" +
             "701790930950R;Монитор;604000083687;\"Монитор Dell 23\"\" E2316H\";" +
             "Рабочее;4000;DELL;23\r\n"
 
-        val records = KitSections.registry(csv, m, config(), null)
+        val list = KitSections.list(csv, m, null)
 
-        assertEquals(1, records.size)
-        val rec = records[0]
-        assertEquals("701790930950R", rec.serial)
-        assertEquals("Монитор", rec.type)
-        assertEquals("604000083687", rec.inv)
-        assertEquals("Монитор Dell 23\" E2316H", rec.name)
-        assertEquals("Рабочее", rec.condition)
-        assertEquals("4000", rec.price)
-        assertEquals("DELL", rec.checklist["manufacturer"])
-        assertEquals("23", rec.checklist["diagonal"])
+        assertEquals(8, list.columns.size)
+        assertEquals(1, list.rows.size)
+        val row = list.rows[0]
+        assertEquals("701790930950R", row[0])
+        assertEquals("Монитор", row[1])
+        assertEquals("604000083687", row[2])
+        assertEquals("Монитор Dell 23\" E2316H", row[3])
+        assertEquals("Рабочее", row[4])
+        assertEquals("4000", row[5])
+        assertEquals("DELL", row[6])
+        assertEquals("23", row[7])
     }
 
+    /** Строка без единого значения отбрасывается, остальные принимаются как есть. */
     @Test
-    fun registrySkipsRowsWithoutSerial() {
+    fun listDropsOnlyFullyEmptyRows() {
         val m = manifest(type = "custom_list")
         val csv = "Серийный номер;Тип оборудования;Инв.номер;Наименование в SAP;" +
             "Качество оборудования;ЦЕНА реализации;Производитель;Диагональ\r\n" +
             ";Монитор;;;;;;\r\n" +
+            ";;;;;;;\r\n" +
             "ABC;Принтер;;;;;;\r\n"
-        val records = KitSections.registry(csv, m, config(), null)
-        assertEquals(1, records.size)
-        assertEquals("ABC", records[0].serial)
+
+        val list = KitSections.list(csv, m, null)
+        assertEquals(2, list.rows.size)
+        assertEquals("", list.rows[0][0])
+        assertEquals("Монитор", list.rows[0][1])
+        assertEquals("ABC", list.rows[1][0])
     }
 
     @Test
-    fun registryRestoresAnonymizedSerial() {
+    fun listRestoresAnonymizedColumn() {
         val m = manifest(type = "custom_list", password = "secret", anonymizedFields = "[\"Серийный номер\"]")
         val cipher = Transport.Cipher("secret", m.anonymization!!.alphabet)
         val masked = cipher.anonymize("701790930950R", 1)
@@ -142,9 +150,19 @@ class KitSectionsTest {
             "Качество оборудования;ЦЕНА реализации;Производитель;Диагональ\r\n" +
             "$masked;Монитор;;;;;;;;\r\n"
 
-        val records = KitSections.registry(csv, m, config(), cipher)
-        assertEquals(1, records.size)
-        assertEquals("701790930950R", records[0].serial)
+        val list = KitSections.list(csv, m, cipher)
+        assertEquals(1, list.rows.size)
+        assertEquals("701790930950R", list.rows[0][0])
+    }
+
+    @Test
+    fun listPadsShortRowsToColumnCount() {
+        val m = manifest(type = "custom_list")
+        val csv = "A;B;C;D;E;F;G;H\r\n1;2\r\n"
+        val list = KitSections.list(csv, m, null)
+        assertEquals(8, list.rows[0].size)
+        assertEquals("2", list.rows[0][1])
+        assertEquals("", list.rows[0][7])
     }
 
     @Test

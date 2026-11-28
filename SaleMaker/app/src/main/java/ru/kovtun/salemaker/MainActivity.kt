@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import ru.kovtun.salemaker.data.Completeness
+import ru.kovtun.salemaker.data.DataLists
 import ru.kovtun.salemaker.data.KitImporter
 import ru.kovtun.salemaker.data.KitInfo
 import ru.kovtun.salemaker.data.Record
@@ -93,6 +94,8 @@ sealed interface Screen {
     data object Archive : Screen
     data object Settings : Screen
     data object DataCapture : Screen
+    /** Просмотр и дополнение загруженного списка (таблица из пакета АПК). */
+    data class DataList(val id: String) : Screen
 }
 
 @Composable
@@ -323,6 +326,12 @@ fun SaleMakerApp() {
                 scanEpoch++
                 screen = Screen.Scan
             },
+            onOpenList = { screen = Screen.DataList(it) },
+        )
+
+        is Screen.DataList -> DataListScreen(
+            listId = s.id,
+            onBack = { screen = Screen.DataCapture },
         )
     }
 }
@@ -378,9 +387,8 @@ fun HomeScreen(
     // проверенный пакет показывается в диалоге приёмки: тип, состав, пароль, параметры списка
     var inspection by remember { mutableStateOf<KitImporter.Inspection?>(null) }
     var password by remember { mutableStateOf("") }
-    var appendToRegistry by remember { mutableStateOf(false) }
-    var replaceDuplicates by remember { mutableStateOf(false) }
-    var newRegistryName by remember { mutableStateOf("") }
+    var appendToList by remember { mutableStateOf(false) }
+    var listNameInput by remember { mutableStateOf("") }
     var report by remember { mutableStateOf<KitImporter.Report?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -397,11 +405,8 @@ fun HomeScreen(
             try {
                 val info = importer.open(uri) { p -> progress = stage(p) }
                 password = ""
-                appendToRegistry = false
-                replaceDuplicates = false
-                val city = info.manifest.city.ifBlank { kit?.city ?: "Город" }
-                newRegistryName = "Реестр_${city}_" +
-                    SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                appendToList = false
+                listNameInput = info.suggestedListName
                 inspection = info
             } catch (e: Exception) {
                 error = e.message ?: "Ошибка проверки пакета"
@@ -425,10 +430,8 @@ fun HomeScreen(
                 val result = importer.apply(
                     KitImporter.Options(
                         password = password,
-                        registryMode = if (appendToRegistry) KitImporter.RegistryMode.APPEND
-                        else KitImporter.RegistryMode.NEW,
-                        replaceDuplicates = replaceDuplicates,
-                        registryName = newRegistryName.trim(),
+                        listMode = if (appendToList) KitImporter.ListMode.APPEND else KitImporter.ListMode.NEW,
+                        listName = listNameInput.trim(),
                     )
                 ) { p -> progress = stage(p) }
                 inspection = null
@@ -509,6 +512,18 @@ fun HomeScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Пакет принят", fontWeight = FontWeight.Bold, color = Color(0xFF7CFFC4))
                         Text(r.summary(), fontSize = 13.sp)
+                        if (r.listName.isNotBlank()) {
+                            Text(
+                                if (r.listInFolder) "Таблица записана в рабочую папку."
+                                else "Таблица сохранена во внутренней памяти приложения " +
+                                    "(папка хранения не выбрана).",
+                                fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                            )
+                            Text(
+                                "Открыть можно в «Сбор данных» → «Открыть на дополнение».",
+                                fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                            )
+                        }
                         r.warnings.forEach { Text("• $it", fontSize = 11.sp, color = Color(0xFFFFC46B)) }
                         TextButton(onClick = { report = null }) { Text("Закрыть") }
                     }
@@ -557,7 +572,8 @@ fun HomeScreen(
     // ------------------------------------------------------------------ приёмка пакета
     val info = inspection
     if (info != null) {
-        val hasList = info.manifest.has(KitImporter.REGISTRY)
+        val listFile = info.manifest.registry?.file?.ifBlank { "registry.csv" } ?: "registry.csv"
+        val hasList = info.manifest.has(listFile)
         AlertDialog(
             onDismissRequest = { if (!busy) { inspection = null; error = null } },
             title = { Text(info.manifest.typeLabel) },
@@ -595,43 +611,41 @@ fun HomeScreen(
 
                     if (hasList) {
                         Spacer(Modifier.height(2.dp))
-                        Text("Реестр из пакета", fontSize = 12.sp, color = Color(0xFF8FA6C4))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = !appendToRegistry, onClick = { appendToRegistry = false })
-                            Text("Новый реестр", fontSize = 13.sp)
+                        Text("Список из пакета", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                        Text(
+                            "registry.csv сохраняется таблицей в «Сбор данных» и в рабочей папке. " +
+                                "Записи реестра не создаются — таблицу можно дополнить вручную.",
+                            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                        )
+                        OutlinedTextField(
+                            value = listNameInput,
+                            onValueChange = { listNameInput = it },
+                            label = { Text("Имя таблицы", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        val existingList = remember(listNameInput) {
+                            runCatching { DataLists.findByName(context, listNameInput.trim()) }.getOrNull()
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(
-                                selected = appendToRegistry,
-                                enabled = registry != null,
-                                onClick = { appendToRegistry = true }
-                            )
-                            Text(
-                                if (registry != null) "Дополнить «${registry.name}»" else "Дополнить текущий (нет открытого)",
-                                fontSize = 13.sp,
-                                color = if (registry != null) Color.Unspecified else Color(0xFF8FA6C4)
-                            )
-                        }
-                        if (!appendToRegistry) {
-                            OutlinedTextField(
-                                value = newRegistryName,
-                                onValueChange = { newRegistryName = it },
-                                label = { Text("Имя реестра", fontSize = 12.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
+                        if (existingList != null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = replaceDuplicates,
-                                    onCheckedChange = { replaceDuplicates = it }
+                                RadioButton(
+                                    selected = !appendToList,
+                                    onClick = { appendToList = false }
                                 )
-                                Text("Заменять дубли серийных номеров", fontSize = 12.sp)
+                                Text("Новая таблица", fontSize = 13.sp)
                             }
-                            Text(
-                                "Снято — дубли пропускаются: существующий номер остаётся как есть.",
-                                fontSize = 11.sp, color = Color(0xFF8FA6C4)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = appendToList,
+                                    onClick = { appendToList = true }
+                                )
+                                Text(
+                                    "Дополнить «${existingList.name}» (" +
+                                        Util.pluralRows(existingList.rows) + ")",
+                                    fontSize = 13.sp
+                                )
+                            }
                         }
                     }
 

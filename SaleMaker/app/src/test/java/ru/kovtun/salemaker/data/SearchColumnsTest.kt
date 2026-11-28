@@ -68,4 +68,28 @@ class SearchColumnsTest {
             SearchColumns.clean(listOf(" pp ", "cost", "pp", "bogus"))
         )
     }
+
+    @Test
+    fun `в правиле автоподстановки не больше трёх столбцов`() {
+        var fields = emptyList<String>()
+        fields = SearchColumns.toggleField(fields, "serial")
+        fields = SearchColumns.toggleField(fields, "pp")
+        fields = SearchColumns.toggleField(fields, "inv")
+        assertEquals(listOf("serial", "pp", "inv"), fields)
+        // четвёртый не добавляется
+        assertEquals(listOf("serial", "pp", "inv"), SearchColumns.toggleField(fields, "type"))
+    }
+
+    @Test
+    fun `последний столбец правила выключить нельзя`() {
+        assertEquals(listOf("serial"), SearchColumns.toggleField(listOf("serial"), "serial"))
+    }
+
+    @Test
+    fun `выключение столбца убирает его из правила`() {
+        assertEquals(
+            listOf("serial", "inv"),
+            SearchColumns.toggleField(listOf("serial", "pp", "inv"), "pp")
+        )
+    }
 }

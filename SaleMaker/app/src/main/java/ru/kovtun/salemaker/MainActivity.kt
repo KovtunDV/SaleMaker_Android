@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import ru.kovtun.salemaker.data.Completeness
 import ru.kovtun.salemaker.data.KitImporter
 import ru.kovtun.salemaker.data.KitInfo
 import ru.kovtun.salemaker.data.Record
@@ -144,11 +146,39 @@ fun SaleMakerApp() {
     var recordsTick by remember { mutableStateOf(0) }
     var scanTarget by remember { mutableStateOf<ScanTarget>(ScanTarget.Work) }
     var returnToScan by remember { mutableStateOf(false) }
+    // из архива карточку открываем «на дозаполнение» и возвращаемся обратно в архив
+    var cardFromArchive by remember { mutableStateOf(false) }
     var scanEpoch by remember { mutableStateOf(0) }
 
     // на главном экране всегда берём актуальный открытый реестр
     LaunchedEffect(screen) {
         if (screen == Screen.Home) registry = store.openRegistry()
+    }
+
+    // результат сканирования в ячейку таблицы «Сбор данных»
+    fun acceptDataCell(target: ScanTarget.DataCell, value: String) {
+        DataDraft.setCell(target.row, target.col, value.trim())
+        if (target.sequential && target.row == 0) {
+            // заполненная строка уходит в таблицу, сверху появляется новая пустая
+            DataDraft.commitDraft(false)
+            DataDraft.scansDone++
+            DataDraft.save(context)
+            val block = DataDraft.block
+            if (block > 0 && DataDraft.scansDone >= block) {
+                DataDraft.scansDone = 0
+                DataDraft.save(context)
+                screen = Screen.DataCapture      // режим проверки таблицы
+            } else {
+                scanTarget = ScanTarget.DataCell(0, DataDraft.firstDraftCell(), true)
+                scanEpoch++          // перезапуск сканера на следующую ячейку
+            }
+        } else {
+            // без «сканирования без выхода из камеры»: последняя ячейка строки
+            // тоже переносит заполненную строку в таблицу и открывает новую
+            if (target.row == 0) DataDraft.commitDraft(false)
+            DataDraft.save(context)
+            screen = Screen.DataCapture
+        }
     }
 
     when (val s = screen) {
@@ -191,7 +221,11 @@ fun SaleMakerApp() {
             recordId = s.recordId,
             cameraGranted = cameraGranted,
             requestCamera = { cameraPermission.launch(Manifest.permission.CAMERA) },
-            onBack = { recordsTick++; screen = Screen.Work },
+            onBack = {
+                recordsTick++
+                screen = if (cardFromArchive) Screen.Archive else Screen.Work
+                cardFromArchive = false
+            },
             onScanSerial = { scanTarget = ScanTarget.Card(s.recordId); screen = Screen.Scan },
         )
 
@@ -201,30 +235,8 @@ fun SaleMakerApp() {
             requestCamera = { cameraPermission.launch(Manifest.permission.CAMERA) },
             onAccept = { value ->
                 val target = scanTarget
-                if (target is ScanTarget.DataCell) {
-                    DataDraft.setCell(target.row, target.col, value.trim())
-                    if (target.sequential && target.row == 0) {
-                        // заполненная строка уходит в таблицу, сверху появляется новая пустая
-                        DataDraft.commitDraft(false)
-                        DataDraft.scansDone++
-                        DataDraft.save(context)
-                        val block = DataDraft.block
-                        if (block > 0 && DataDraft.scansDone >= block) {
-                            DataDraft.scansDone = 0
-                            DataDraft.save(context)
-                            screen = Screen.DataCapture      // режим проверки таблицы
-                        } else {
-                            scanTarget = ScanTarget.DataCell(0, DataDraft.firstDraftCell(), true)
-                            scanEpoch++          // перезапуск сканера на следующую ячейку
-                        }
-                    } else {
-                        // без «сканирования без выхода из камеры»: последняя ячейка строки
-                        // тоже переносит заполненную строку в таблицу и открывает новую
-                        if (target.row == 0) DataDraft.commitDraft(false)
-                        DataDraft.save(context)
-                        screen = Screen.DataCapture
-                    }
-                } else {
+                if (target is ScanTarget.DataCell) acceptDataCell(target, value)
+                else {
                     screen = when (target) {
                         is ScanTarget.Work -> {
                             scanValue = value
@@ -248,26 +260,34 @@ fun SaleMakerApp() {
                 } ?: emptyList()
             },
             onWork = { row ->
-                var reg = registry
-                if (reg == null) {
-                    val city = Util.settings(context)["city_ctx"] ?: kit?.city ?: "Город"
-                    reg = store.createRegistry(
-                        "Реестр_${city}_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()),
-                        kit?.id ?: ""
-                    )
-                    registry = reg
+                val target = scanTarget
+                if (target is ScanTarget.DataCell) {
+                    // сканирование вызвано из «Сбора данных» — заполняем активную ячейку
+                    acceptDataCell(target, row.serial)
+                    store.log("scan", "В ячейку записано ${row.serial} (из справочника)")
+                } else {
+                    var reg = registry
+                    if (reg == null) {
+                        val city = Util.settings(context)["city_ctx"] ?: kit?.city ?: "Город"
+                        reg = store.createRegistry(
+                            "Реестр_${city}_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()),
+                            kit?.id ?: ""
+                        )
+                        registry = reg
+                    }
+                    val targetReg = reg
+                    val existing = store.findBySerial(targetReg.id, row.serial)
+                    val recId = existing?.id ?: run {
+                        val rec = newRecordFrom(store, targetReg, row)
+                        store.saveRecord(rec)
+                        store.log("record", "Создана запись ${row.serial} из сканера")
+                        rec.id
+                    }
+                    recordsTick++
+                    screen = Screen.Card(recId)
                 }
-                val target = reg
-                val existing = store.findBySerial(target.id, row.serial)
-                val recId = existing?.id ?: run {
-                    val rec = newRecordFrom(store, target, row)
-                    store.saveRecord(rec)
-                    store.log("record", "Создана запись ${row.serial} из сканера")
-                    rec.id
-                }
-                recordsTick++
-                screen = Screen.Card(recId)
             },
+            workLabel = if (scanTarget is ScanTarget.DataCell) "В ЯЧЕЙКУ" else "В РАБОТУ",
             onCancel = {
                 screen = when (val t = scanTarget) {
                     is ScanTarget.Work -> Screen.Work
@@ -278,7 +298,14 @@ fun SaleMakerApp() {
           )
         }
 
-        Screen.Archive -> ArchiveScreen(store = store, onBack = { screen = Screen.Home })
+        Screen.Archive -> ArchiveScreen(
+            store = store,
+            onBack = { screen = Screen.Home },
+            onOpenCard = { id ->
+                cardFromArchive = true
+                screen = Screen.Card(id)
+            },
+        )
         Screen.Settings -> SettingsScreen(store = store, kit = kit, onBack = { screen = Screen.Home })
 
         Screen.DataCapture -> DataCaptureScreen(
@@ -526,6 +553,12 @@ fun WorkScreen(
 
     val records = remember(registry?.id, tick) { registry?.let { store.records(it.id) } ?: emptyList() }
 
+    // неполные карточки подсвечиваются жёлтым и не дают молча сформировать реестр
+    val config = kit?.config
+    val incompleteIds = remember(records, config) {
+        records.filter { Completeness.problems(it, config).isNotEmpty() }.map { it.id }.toSet()
+    }
+
     fun openOrCreate(row: ru.kovtun.salemaker.data.RefRow) {
         val existing = registry?.let { store.findBySerial(it.id, row.serial) }
         results = emptyList()
@@ -644,7 +677,12 @@ fun WorkScreen(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) { Text("Сканировать", fontSize = 11.sp) }
                 Spacer(Modifier.weight(1f))
-                Text("Записей: ${records.size}", fontSize = 11.sp, color = Color(0xFF8FA6C4))
+                Text(
+                    if (incompleteIds.isEmpty()) "Записей: ${records.size}"
+                    else "Записей: ${records.size} · неполных: ${incompleteIds.size}",
+                    fontSize = 11.sp,
+                    color = if (incompleteIds.isEmpty()) Color(0xFF8FA6C4) else Color(0xFFE8B23A)
+                )
                 if (records.isNotEmpty()) {
                     OutlinedButton(
                         onClick = onArchive,
@@ -658,8 +696,19 @@ fun WorkScreen(
             if (results.isNotEmpty()) {
                 Text(
                     "Найдено: ${results.size}. Нажмите на карточку, чтобы взять оборудование в работу",
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
+                OutlinedButton(
+                    onClick = {
+                        // выход из результатов поиска — экран возвращается в состояние до поиска
+                        results = emptyList()
+                        query = ""
+                        notFound = false
+                        message = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) { Text("Вернуться к реестру", fontSize = 11.sp) }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(results) { r ->
                         Card(
@@ -708,9 +757,16 @@ fun WorkScreen(
             } else {
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(records) { rec ->
+                        val problems = remember(rec.id, rec.updatedAt, config) {
+                            Completeness.problems(rec, config)
+                        }
                         Card(
                             Modifier.fillMaxWidth().clickable { onOpenCard(rec.id) },
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (problems.isEmpty()) Color(0xFF121A26) else Color(0xFF2B2410)
+                            ),
+                            border = if (problems.isEmpty()) null
+                            else BorderStroke(1.dp, Color(0xFFE8B23A))
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(rec.serial, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -718,6 +774,12 @@ fun WorkScreen(
                                     listOf(rec.type, rec.name).filter { it.isNotBlank() }.joinToString(" · "),
                                     fontSize = 12.sp, color = Color(0xFF8FA6C4)
                                 )
+                                if (problems.isNotEmpty()) {
+                                    Text(
+                                        "Не заполнено: " + problems.joinToString("; "),
+                                        fontSize = 10.sp, color = Color(0xFFE8B23A)
+                                    )
+                                }
                             }
                         }
                     }

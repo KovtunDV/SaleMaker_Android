@@ -175,19 +175,64 @@ fun CardScreen(
 
     fun isTemplateEnabled(model: String): Boolean = model !in disabledTemplates()
 
+    // ---------------------------------------------------------- связка вендор-модель-состояние
+
+    /** Цена по текущей связке из прайса (пусто — пары нет в прайсе). */
+    fun priceForLink(): String {
+        val vendor = rec.checklist["manufacturer"].orEmpty()
+        val model = rec.checklist["model"].orEmpty()
+        if (vendor.isBlank() || model.isBlank() || rec.condition.isBlank()) return ""
+        return runCatching { store.priceFor(vendor, model, rec.condition) }.getOrDefault("")
+    }
+
+    /** Цена не редактируется: всегда пересчитывается по связке (fallback — шаблон/прежнее значение). */
+    fun syncPrice(fallback: String = "") {
+        val next = priceForLink().ifBlank { fallback }
+        if (next != rec.price) rec = rec.copy(price = next)
+    }
+
+    fun modelAvailable(vendor: String, model: String): Boolean {
+        if (vendor.isBlank()) {
+            return store.allTemplateModels().any { it.equals(model, ignoreCase = true) }
+        }
+        return store.priceModelsForType(rec.type, vendor).any { it.equals(model, ignoreCase = true) }
+    }
+
+    fun conditionAvailable(vendor: String, model: String, condition: String): Boolean {
+        if (vendor.isBlank() || model.isBlank()) return false
+        return store.conditions(vendor, model).any { it.equals(condition, ignoreCase = true) }
+    }
+
+    /**
+     * Перепроверка цепочки после смены любого параметра: модель должна быть доступна вендору,
+     * состояние — паре вендор+модель. Недоступное значение сбрасывается, цена пересчитывается.
+     */
+    fun recheckChain(): List<String> {
+        val notes = ArrayList<String>()
+        val vendor = rec.checklist["manufacturer"].orEmpty()
+        val model = rec.checklist["model"].orEmpty()
+        if (model.isNotBlank() && !modelAvailable(vendor, model)) {
+            rec.checklist.remove("model")
+            rec = rec.copy(condition = "")
+            notes.add("Модель «$model» недоступна для вендора «$vendor» — выбор сброшен")
+        }
+        val modelNow = rec.checklist["model"].orEmpty()
+        if (rec.condition.isNotBlank() && !conditionAvailable(vendor, modelNow, rec.condition)) {
+            val cond = rec.condition
+            rec = rec.copy(condition = "")
+            notes.add("Состояние «$cond» недоступно для выбранной модели — сброшено")
+        }
+        syncPrice()
+        return notes
+    }
+
     fun applySavedTemplate(t: ru.kovtun.salemaker.data.Templates.Entry) {
         rec.checklist.clear()
         rec.checklist.putAll(t.values)
         if (t.type.isNotBlank() && rec.type.isBlank()) rec = rec.copy(type = t.type)
-        // состояние и цена из шаблона (цена при отсутствии — из справочника по состоянию)
+        // состояние из шаблона; цена не редактируется — берётся по связке, шаблон лишь запасной вариант
         if (t.condition.isNotBlank()) rec = rec.copy(condition = t.condition)
-        var price = t.price
-        if (price.isBlank() && t.condition.isNotBlank()) {
-            val vendor = rec.checklist["manufacturer"].orEmpty()
-            val model = rec.checklist["model"].orEmpty()
-            price = store.priceFor(vendor, model, t.condition)
-        }
-        if (price.isNotBlank()) rec = rec.copy(price = price)
+        syncPrice(fallback = t.price)
         if (applyTemplatePhotos && t.photos.isNotEmpty()) {
             pendingPhotos = t.photos.map { it.first to it.second }
             applyPendingPhotos()
@@ -205,7 +250,7 @@ fun CardScreen(
         if (rec.type.isBlank() && tpl.type.isNotBlank()) rec = rec.copy(type = tpl.type)
         tpl.fields.forEach { (k, v) -> if (k != "model" && v.isNotBlank()) rec.checklist[k] = v }
         if (tpl.condition.isNotBlank()) rec = rec.copy(condition = tpl.condition)
-        if (tpl.price.isNotBlank()) rec = rec.copy(price = tpl.price)
+        syncPrice(fallback = tpl.price)
         pendingPhotos = if (applyTemplatePhotos) tpl.photos.map { it.slot to it.file } else emptyList()
         applyPendingPhotos()
         cascadeHint = "Применён шаблон «${tpl.model}»" +
@@ -213,13 +258,24 @@ fun CardScreen(
         tick++
     }
 
+    /**
+     * Модель без вендора: состояние и цена подставляются по прайсу.
+     * Цена не редактируется — она всегда следует за связкой.
+     */
     fun applyPriceOnly(model: String) {
         val vendor = rec.checklist["manufacturer"].orEmpty()
+        // состояние могло остаться от прежней модели — проверяем доступность
+        if (rec.condition.isNotBlank() && !conditionAvailable(vendor, model, rec.condition)) {
+            rec = rec.copy(condition = "")
+        }
         val conds = store.conditions(vendor, model)
         if (rec.condition.isBlank() && conds.isNotEmpty()) rec = rec.copy(condition = conds.first())
-        val p = store.priceFor(vendor, model, rec.condition)
-        if (p.isNotBlank()) rec = rec.copy(price = p)
-        cascadeHint = if (rec.price.isNotBlank()) "Цена из справочника: ${rec.price}" else ""
+        syncPrice()
+        cascadeHint = when {
+            rec.price.isNotBlank() -> "Цена из справочника: ${rec.price}"
+            vendor.isNotBlank() && model.isNotBlank() -> "В прайсе нет цены для этой связки"
+            else -> ""
+        }
         tick++
     }
 
@@ -290,31 +346,55 @@ fun CardScreen(
             ).joinToString(" · ")
             if (details.isNotBlank()) Text(details, fontSize = 12.sp, color = Color(0xFF8FA6C4))
 
+            val vendorValue = rec.checklist["manufacturer"].orEmpty()
+            val modelValue = rec.checklist["model"].orEmpty()
+            val linkComplete = vendorValue.isNotBlank() && modelValue.isNotBlank() && rec.condition.isNotBlank()
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF11202F))) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Вендор → модель → состояние → цена", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Вендор → модель → состояние (обязательно)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = { picker = "vendor" },
                             modifier = Modifier.weight(1f)
-                        ) { Text(rec.checklist["manufacturer"].orEmpty().ifBlank { "Вендор" }, fontSize = 11.sp) }
+                        ) {
+                            Text(
+                                vendorValue.ifBlank { "Вендор" }, fontSize = 11.sp,
+                                color = if (vendorValue.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                            )
+                        }
                         OutlinedButton(
                             onClick = { picker = "model" },
                             modifier = Modifier.weight(1f)
-                        ) { Text(rec.checklist["model"].orEmpty().ifBlank { "Модель" }, fontSize = 11.sp) }
+                        ) {
+                            Text(
+                                modelValue.ifBlank { "Модель" }, fontSize = 11.sp,
+                                color = if (modelValue.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { picker = "condition" },
-                            modifier = Modifier.weight(1f)
-                        ) { Text(rec.condition.ifBlank { "Состояние" }, fontSize = 11.sp) }
-                        OutlinedTextField(
-                            value = rec.price,
-                            onValueChange = { rec = rec.copy(price = it) },
-                            label = { Text("Цена", fontSize = 10.sp) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
+                    OutlinedButton(
+                        onClick = { picker = "condition" },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            rec.condition.ifBlank { "Состояние" }, fontSize = 11.sp,
+                            color = if (rec.condition.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                        )
+                    }
+                    // цена не редактируется: вычисляется по связке из прайса
+                    Text(
+                        when {
+                            rec.price.isNotBlank() -> "Цена из прайса: ${rec.price}"
+                            linkComplete -> "В прайсе нет цены для этой связки"
+                            else -> "Цена появится после выбора вендора, модели и состояния"
+                        },
+                        fontSize = 12.sp,
+                        color = if (rec.price.isNotBlank()) Color(0xFF7CFFC4) else Color(0xFF8FA6C4)
+                    )
+                    if (!linkComplete) {
+                        Text(
+                            "Связка не заполнена — карточка будет считаться неполной",
+                            fontSize = 10.sp, color = Color(0xFFFFB86B)
                         )
                     }
                     if (cascadeHint.isNotBlank()) {
@@ -576,8 +656,11 @@ fun CardScreen(
                                     when (kind) {
                                         "vendor" -> {
                                             rec.checklist["manufacturer"] = value
-                                            rec.checklist.remove("model")
-                                            rec = rec.copy(condition = "", price = "")
+                                            // модель могла принадлежать другому вендору — перепроверяем цепочку
+                                            val notes = recheckChain()
+                                            cascadeHint = notes.joinToString("\n").ifBlank {
+                                                "Вендор изменён — связка перепроверена"
+                                            }
                                         }
                                         "model" -> {
                                             if (value.startsWith("★ ")) {
@@ -590,8 +673,7 @@ fun CardScreen(
                                         }
                                         else -> {
                                             rec = rec.copy(condition = value)
-                                            val p = store.priceFor(vendor, rec.checklist["model"].orEmpty(), value)
-                                            if (p.isNotBlank()) rec = rec.copy(price = p)
+                                            syncPrice()
                                         }
                                     }
                                     picker = null
@@ -924,10 +1006,11 @@ private fun validate(
     val out = ArrayList<String>()
     if (rec.serial.isBlank()) out.add("Не указан серийный номер")
     if (rec.type.isBlank()) out.add("Не выбран тип оборудования")
+    // связка вендор → модель → состояние обязательна
+    if (rec.checklist["manufacturer"].orEmpty().isBlank()) out.add("Не выбран вендор")
+    if (rec.checklist["model"].orEmpty().isBlank()) out.add("Не выбрана модель")
+    if (rec.condition.isBlank()) out.add("Не выбрано состояние ТМЦ")
     if (config != null) {
-        config.semantics.filter { it.required }.forEach { sem ->
-            // обязательные semantic проверяются на экране настроек, здесь только напоминание
-        }
         if (checklist != null) {
             checklist.fields.filter { it.required }.forEach { f ->
                 if (rec.checklist[f.id].isNullOrBlank()) out.add("Не заполнено: ${f.label}")

@@ -12,8 +12,16 @@ import java.util.UUID
  * Дополнительный столбец таблицы «Сбор данных», значение в который подставляется
  * из справочника комплекта.
  *
+ * Правило автоподстановки (с 1.28.0): значение берётся из входного столбца [srcCol]
+ * и ищется в справочнике по столбцам [searchFields] в заданном порядке, [exact] —
+ * жёсткий (полное совпадение) или мягкий (сначала точное, затем вхождение) поиск.
+ * В сам столбец подставляется поле [field]. Если поиск дал несколько карточек,
+ * при ручном поиске показывается выбор.
+ *
+ * @param title    название столбца в таблице
  * @param srcCol   индекс входного столбца, по значению которого ищем в справочнике
- * @param keyField ключ поиска — любое поле RefFields (serial, pp, type, name, inv, cost, date, place, os, act)
+ * @param searchFields столбцы справочника для поиска в порядке приоритета (до 3)
+ * @param exact    true — только полное совпадение
  * @param field    какое поле справочника брать (serial/pp/type/name/inv/cost/date/place/os/act)
  * @param dupCheck проверять дублирование значений в этом столбце
  */
@@ -21,12 +29,56 @@ data class AutoColumn(
     val id: String = UUID.randomUUID().toString(),
     var title: String = "Столбец",
     var srcCol: Int = 0,
-    /** Ключ поиска в справочнике: любое поле RefFields (serial, pp, type, name, inv, cost, date, place, os, act). */
-    var keyField: String = "serial",
-    /** Какое поле справочника брать в столбец. */
+    var searchFields: List<String> = listOf("serial", "pp"),
+    var exact: Boolean = false,
     var field: String = "name",
     var dupCheck: Boolean = false,
-)
+) {
+
+    /** Правило поиска строкой — для списка столбцов и подсказок. */
+    fun searchSummary(): String {
+        val mode = if (exact) "жёсткий" else "мягкий"
+        val fields = searchFields.joinToString(", ") { RefFields.label(it) }
+        return "$fields · $mode"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("src", srcCol)
+        put("search", JSONArray(searchFields))
+        put("exact", exact)
+        put("field", field)
+        put("dup", dupCheck)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AutoColumn = AutoColumn(
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+            title = o.optString("title", "Столбец"),
+            srcCol = o.optInt("src", 0),
+            searchFields = readSearchFields(o),
+            exact = o.optBoolean("exact", false),
+            field = o.optString("field", "name"),
+            dupCheck = o.optBoolean("dup", false),
+        )
+
+        /** Совместимость: раньше был один ключ поиска — keyField или флаг bySerial. */
+        private fun readSearchFields(o: JSONObject): List<String> {
+            val arr = o.optJSONArray("search")
+            if (arr != null && arr.length() > 0) {
+                val list = (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).takeIf { it.isNotBlank() }
+                }
+                if (list.isNotEmpty()) return list.take(3)
+            }
+            val legacy = o.optString("keyField").ifBlank {
+                if (o.optBoolean("bySerial", true)) "serial" else "pp"
+            }
+            return listOf(legacy)
+        }
+    }
+}
 
 /**
  * Состояние таблицы «Сбор данных».
@@ -269,22 +321,11 @@ object DataDraft {
     fun toJson(): JSONObject {
         ensure()
         val autos = JSONArray()
-        autoCols.forEach { a ->
-            autos.put(
-                JSONObject().apply {
-                    put("id", a.id)
-                    put("title", a.title)
-                    put("src", a.srcCol)
-                    put("keyField", a.keyField)
-                    put("field", a.field)
-                    put("dup", a.dupCheck)
-                }
-            )
-        }
+        autoCols.forEach { a -> autos.put(a.toJson()) }
         val rowsArr = JSONArray()
         rows.forEach { r -> rowsArr.put(JSONArray(r)) }
         return JSONObject().apply {
-            put("v", 3)
+            put("v", 4)
             put("id", tableId ?: "")
             put("name", name)
             put("cols", cols)
@@ -318,19 +359,7 @@ object DataDraft {
         val autos = o.optJSONArray("autos") ?: JSONArray()
         for (i in 0 until autos.length()) {
             val a = autos.optJSONObject(i) ?: continue
-            autoCols.add(
-                AutoColumn(
-                    id = a.optString("id").ifBlank { UUID.randomUUID().toString() },
-                    title = a.optString("title", "Столбец"),
-                    srcCol = a.optInt("src", 0),
-                    // совместимость: раньше был флаг bySerial (true — серийный номер)
-                    keyField = a.optString("keyField").ifBlank {
-                        if (a.optBoolean("bySerial", true)) "serial" else "pp"
-                    },
-                    field = a.optString("field", "name"),
-                    dupCheck = a.optBoolean("dup", false),
-                )
-            )
+            autoCols.add(AutoColumn.fromJson(a))
         }
 
         val rs = o.optJSONArray("rows") ?: JSONArray()

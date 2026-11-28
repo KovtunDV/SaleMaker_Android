@@ -45,4 +45,17 @@ object SearchColumns {
         val ordered = next.distinct().sortedBy { configured.indexOf(it) }
         return ordered.ifEmpty { listOf(key).filter { it in configured } }
     }
+
+    /**
+     * Включение/выключение столбца в правиле автоподстановки «Сбора данных»:
+     * порядок включения = приоритет поиска, не больше [MAX], хотя бы один остаётся.
+     */
+    fun toggleField(selected: List<String>, key: String): List<String> {
+        if (key !in FIELDS) return selected
+        return when {
+            key in selected -> if (selected.size == 1) selected else selected - key
+            selected.size >= MAX -> selected
+            else -> selected + key
+        }
+    }
 }

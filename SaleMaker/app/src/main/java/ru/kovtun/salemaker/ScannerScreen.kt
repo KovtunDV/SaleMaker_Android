@@ -98,6 +98,8 @@ fun ScannerScreen(
     searchFor: (String) -> List<ru.kovtun.salemaker.data.RefRow>,
     onWork: (ru.kovtun.salemaker.data.RefRow) -> Unit,
     onCancel: () -> Unit,
+    /** Подпись кнопки «в работу»: в «Сборе данных» значение уходит в активную ячейку. */
+    workLabel: String = "В РАБОТУ",
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -823,7 +825,7 @@ fun ScannerScreen(
                             onWork(it)
                         }
                     }
-                ) { Text("В РАБОТУ") }
+                ) { Text(workLabel) }
             },
             dismissButton = {
                 TextButton(onClick = { showFound = false }) { Text("ОТМЕНА") }

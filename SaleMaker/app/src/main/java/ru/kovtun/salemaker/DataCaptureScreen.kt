@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -52,6 +53,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -125,6 +128,9 @@ fun DataCaptureScreen(
     var exportPickFormat by remember { mutableStateOf(DataTables.FORMAT_CSV) }
     var editText by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    // активная ячейка строки ввода: подсвечивается, двойной тап открывает окно ввода
+    var activeCol by remember { mutableStateOf(0) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     val hScroll = rememberScrollState()
     val listState = rememberLazyListState()
@@ -284,6 +290,15 @@ fun DataCaptureScreen(
                             DraftCell(
                                 value = v,
                                 dup = isDup,
+                                active = c == activeCol,
+                                onFocus = { activeCol = c },
+                                onDoubleTap = {
+                                    // как одиночный тап по неактивной (заполненной) ячейке
+                                    activeCol = c
+                                    editText = DataDraft.draft.getOrElse(c) { "" }
+                                    editCell = CellEdit(0, c, DataDraft.rows.size + 1)
+                                    focusManager.clearFocus()
+                                },
                                 onValue = { nv ->
                                     DataDraft.setCell(0, c, nv)
                                     DataDraft.save(context)
@@ -394,6 +409,13 @@ fun DataCaptureScreen(
         var searchMode by remember(cell.rowIndex, col) { mutableStateOf(Util.searchMode(context)) }
         // столбцы поиска — те же, что в настройках приложения и на остальных экранах
         var activeCols by remember(cell.rowIndex, col) { mutableStateOf(Util.activeSearchColumns(context)) }
+        // найденные карточки: если их несколько — пользователь выбирает нужную
+        var foundRows by remember(cell.rowIndex, col) {
+            mutableStateOf<List<ru.kovtun.salemaker.data.RefRow>>(emptyList())
+        }
+        // какая карточка выбрана вручную (когда поиск дал несколько результатов)
+        var pickedSerial by remember(cell.rowIndex, col) { mutableStateOf<String?>(null) }
+        val autoRule = boundAutos.firstOrNull()
 
         fun preview(value: String): List<Pair<String, String>> {
             val v = value.trim()
@@ -452,6 +474,14 @@ fun DataCaptureScreen(
                                 DataDraft.setCell(cell.rowIndex, col, editText.trim())
                                 resolver.clear()
                                 DataDraft.save(context)
+                                val rows = autoRule?.let { rule ->
+                                    resolver.valuesFor(rule, editText).also { list ->
+                                        // единственное совпадение применяем сразу
+                                        if (list.size == 1) resolver.pick(rule, list.first())
+                                    }
+                                } ?: emptyList()
+                                foundRows = rows
+                                pickedSerial = null
                                 found = preview(editText)
                                 searchDone = true
                                 tick++
@@ -462,6 +492,52 @@ fun DataCaptureScreen(
                     if (searchDone) {
                         if (kit == null) {
                             Text("Комплект не импортирован — поиск недоступен", fontSize = 11.sp, color = DUP)
+                        } else if (foundRows.size > 1) {
+                            // неоднозначно: показываем карточки, выбор применяется ко всем столбцам правила
+                            Text(
+                                if (pickedSerial == null) "Найдено ${foundRows.size} карточек — выберите нужную:"
+                                else "Выбрана карточка $pickedSerial — значения подставлены",
+                                fontSize = 11.sp, color = OK
+                            )
+                            if (pickedSerial != null) {
+                                found.filter { it.second.isNotBlank() }.forEach { (label, value) ->
+                                    Text("$label: $value", fontSize = 11.sp, color = Color(0xFF9FD8C0))
+                                }
+                            }
+                            LazyColumn(Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(foundRows) { row ->
+                                    val chosen = pickedSerial != null && row.serial == pickedSerial
+                                    Card(
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (chosen) Color(0xFF16334A) else Color(0xFF121A26)
+                                        ),
+                                        border = if (chosen) androidx.compose.foundation.BorderStroke(1.dp, OK) else null,
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            autoRule?.let { resolver.pick(it, row) }
+                                            pickedSerial = row.serial
+                                            found = preview(editText)
+                                            tick++
+                                        }
+                                    ) {
+                                        Column(Modifier.padding(8.dp)) {
+                                            Text(
+                                                row.serial.ifBlank { "без номера" },
+                                                fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                listOf(row.type, row.name).filter { it.isNotBlank() }
+                                                    .joinToString(" · "),
+                                                fontSize = 10.sp, color = MUTED, maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "п/п ${row.pp} · инв. ${row.inv}",
+                                                fontSize = 10.sp, color = MUTED
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         } else if (found.all { it.second.isBlank() }) {
                             Text("В справочнике не найдено", fontSize = 11.sp, color = DUP)
                         } else {
@@ -962,8 +1038,15 @@ private fun SettingsDialog(
                 tick++
             },
             onSave = { saved ->
-                val idx = DataDraft.autoCols.indexOfFirst { it.id == saved.id }
-                if (idx >= 0) DataDraft.autoCols[idx] = saved else DataDraft.autoCols.add(saved)
+                if (editingExisting) {
+                    val first = saved.firstOrNull()
+                    if (first != null) {
+                        val idx = DataDraft.autoCols.indexOfFirst { it.id == first.id }
+                        if (idx >= 0) DataDraft.autoCols[idx] = first else DataDraft.autoCols.add(first)
+                    }
+                } else {
+                    DataDraft.autoCols.addAll(saved)
+                }
                 editingAuto = null
                 onChanged()
                 tick++
@@ -1084,7 +1167,7 @@ private fun SettingsDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(a.title.ifBlank { "Авто" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "из столбца ${a.srcCol + 1} · ключ: ${RefFields.label(a.keyField)}" +
+                                    "из столбца ${a.srcCol + 1} · поиск: ${a.searchSummary()}" +
                                         " → ${RefFields.label(a.field)}",
                                     fontSize = 10.sp, color = MUTED
                                 )
@@ -1099,7 +1182,12 @@ private fun SettingsDialog(
                 OutlinedButton(
                     onClick = {
                         editingExisting = false
-                        editingAuto = AutoColumn(title = "Авто ${DataDraft.autoCols.size + 1}")
+                        editingAuto = AutoColumn(
+                            title = "Авто ${DataDraft.autoCols.size + 1}",
+                            // по умолчанию — столбцы и режим поиска из настроек приложения
+                            searchFields = Util.searchColumns(context),
+                            exact = Util.isHardSearch(context),
+                        )
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) { Text("+ Добавить столбец", fontSize = 11.sp) }
@@ -1234,6 +1322,11 @@ private fun SettingsDialog(
 
 // ------------------------------------------------------------------ автостолбец
 
+/**
+ * Правило автоподстановки столбца: чем искать (столбец ввода), по каким столбцам
+ * справочника и в каком порядке (жёстко/мягко) и что подставлять в таблицу.
+ * Для нового правила можно выбрать сразу несколько полей — появятся отдельные столбцы.
+ */
 @Composable
 private fun AutoColumnDialog(
     initial: AutoColumn,
@@ -1241,12 +1334,13 @@ private fun AutoColumnDialog(
     cols: Int,
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
-    onSave: (AutoColumn) -> Unit,
+    onSave: (List<AutoColumn>) -> Unit,
 ) {
     var title by remember(initial.id) { mutableStateOf(initial.title) }
     var src by remember(initial.id) { mutableStateOf(initial.srcCol) }
-    var keyField by remember(initial.id) { mutableStateOf(initial.keyField) }
-    var field by remember(initial.id) { mutableStateOf(initial.field) }
+    var searchFields by remember(initial.id) { mutableStateOf(initial.searchFields) }
+    var exact by remember(initial.id) { mutableStateOf(initial.exact) }
+    var fields by remember(initial.id) { mutableStateOf(listOf(initial.field)) }
     var dup by remember(initial.id) { mutableStateOf(initial.dupCheck) }
     val scroll = rememberScrollState()
 
@@ -1256,7 +1350,7 @@ private fun AutoColumnDialog(
         text = {
             Column {
                 Column(
-                    Modifier.heightIn(max = 440.dp).verticalScroll(scroll),
+                    Modifier.heightIn(max = 460.dp).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                 OutlinedTextField(
@@ -1267,7 +1361,8 @@ private fun AutoColumnDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("По значению какого столбца искать в справочнике", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                // 1. откуда берём значение
+                Text("1. Значение какого столбца искать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (c in 0 until cols.coerceIn(1, DataDraft.MAX_COLS)) {
                         if (src == c) Button(onClick = { }) { Text("Столбец ${c + 1}", fontSize = 11.sp) }
@@ -1278,29 +1373,62 @@ private fun AutoColumnDialog(
                     }
                 }
 
-                Text("Ключ поиска в справочнике", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                // 2. по каким столбцам справочника и в каком порядке
+                Text("2. По каким столбцам справочника и в каком порядке", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "По какому полю справочника искать значение из столбца-источника.",
+                    "Тап включает столбец; порядок включения = порядок поиска (до 3).",
                     fontSize = 10.sp, color = MUTED
                 )
                 RefFields.list.forEach { (key, label) ->
+                    val index = searchFields.indexOf(key)
                     Row(
-                        Modifier.fillMaxWidth().clickable { keyField = key },
+                        Modifier.fillMaxWidth().clickable {
+                            searchFields = ru.kovtun.salemaker.data.SearchColumns.toggleField(searchFields, key)
+                        },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(selected = keyField == key, onClick = { keyField = key })
-                        Text(label, fontSize = 12.sp)
+                        Checkbox(checked = index >= 0, onCheckedChange = null)
+                        Text(label, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (index >= 0) Text("${index + 1}-й", fontSize = 10.sp, color = OK)
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = exact, onCheckedChange = { exact = it })
+                    Text("Жёсткий поиск (только полное совпадение)", fontSize = 12.sp)
+                }
+                Text(
+                    "Мягкий — сначала точное совпадение, затем вхождение части значения, " +
+                        "как в окнах поиска по справочнику.",
+                    fontSize = 10.sp, color = MUTED
+                )
 
-                Text("Какое значение брать из справочника", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                RefFields.list.forEach { (key, label) ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { field = key },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = field == key, onClick = { field = key })
-                        Text(label, fontSize = 12.sp)
+                // 3. что подставляем в таблицу
+                Text("3. Что подставить в таблицу", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (existing) {
+                    RefFields.list.forEach { (key, label) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { fields = listOf(key) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = fields.firstOrNull() == key, onClick = { fields = listOf(key) })
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    Text(
+                        "Отметьте поля справочника — для каждого появится свой столбец.",
+                        fontSize = 10.sp, color = MUTED
+                    )
+                    RefFields.list.forEach { (key, label) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                fields = if (key in fields) fields - key else fields + key
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = key in fields, onCheckedChange = null)
+                            Text(label, fontSize = 12.sp)
+                        }
                     }
                 }
 
@@ -1313,18 +1441,26 @@ private fun AutoColumnDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(
-                    AutoColumn(
-                        id = initial.id,
-                        title = title.trim().ifBlank { "Авто" },
-                        srcCol = src.coerceIn(0, cols.coerceIn(1, DataDraft.MAX_COLS) - 1),
-                        keyField = keyField,
-                        field = field,
-                        dupCheck = dup,
-                    )
-                )
-            }) { Text("Сохранить") }
+            TextButton(
+                enabled = searchFields.isNotEmpty() && fields.isNotEmpty(),
+                onClick = {
+                    val base = title.trim()
+                    val srcCol = src.coerceIn(0, cols.coerceIn(1, DataDraft.MAX_COLS) - 1)
+                    val list = fields.map { f ->
+                        AutoColumn(
+                            id = if (existing) initial.id else java.util.UUID.randomUUID().toString(),
+                            title = if (fields.size == 1) base.ifBlank { RefFields.label(f) }
+                            else RefFields.label(f),
+                            srcCol = srcCol,
+                            searchFields = searchFields,
+                            exact = exact,
+                            field = f,
+                            dupCheck = dup,
+                        )
+                    }
+                    onSave(list)
+                }
+            ) { Text(if (existing) "Сохранить" else "Добавить") }
         },
         dismissButton = {
             Row {
@@ -1336,7 +1472,6 @@ private fun AutoColumnDialog(
         }
     )
 }
-
 // ------------------------------------------------------------------ ячейки
 
 @Composable
@@ -1375,14 +1510,31 @@ private fun HeaderCell(text: String, width: androidx.compose.ui.unit.Dp, dupMark
 }
 
 @Composable
-private fun DraftCell(value: String, dup: Boolean, onValue: (String) -> Unit, onDone: () -> Unit) {
+private fun DraftCell(
+    value: String,
+    dup: Boolean,
+    active: Boolean,
+    onFocus: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onValue: (String) -> Unit,
+    onDone: () -> Unit,
+) {
     Box(
         Modifier
             .width(CELL_W)
             .height(ROW_H)
             .padding(end = 3.dp)
-            .background(Color(0xFF16202E), RoundedCornerShape(8.dp))
-            .border(1.dp, if (dup) DUP else Color(0xFF3C5170), RoundedCornerShape(8.dp))
+            .background(if (active) Color(0xFF1C2C3E) else Color(0xFF16202E), RoundedCornerShape(8.dp))
+            .border(
+                if (active) 2.dp else 1.dp,
+                when {
+                    dup -> DUP
+                    active -> OK
+                    else -> Color(0xFF3C5170)
+                },
+                RoundedCornerShape(8.dp)
+            )
+            .onDoubleTapOnly(onDoubleTap)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         contentAlignment = Alignment.CenterStart
     ) {
@@ -1393,10 +1545,34 @@ private fun DraftCell(value: String, dup: Boolean, onValue: (String) -> Unit, on
             textStyle = TextStyle(color = INK, fontSize = 12.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onDone() }),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) onFocus() }
         )
         if (value.isBlank()) {
-            Text("—", fontSize = 12.sp, color = Color(0xFF5C6B7F))
+            Text("—", fontSize = 12.sp, color = if (active) Color(0xFF7CFFC4) else Color(0xFF5C6B7F))
+        }
+    }
+}
+
+/**
+ * Двойной тап, который не мешает полю ввода: событие наблюдается в первой фазе
+ * и не поглощается, поэтому курсор и клавиатура работают как обычно.
+ */
+private fun Modifier.onDoubleTapOnly(onDoubleTap: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        var lastPress = 0L
+        while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                val now = System.currentTimeMillis()
+                if (now - lastPress in 1..400) {
+                    lastPress = 0L
+                    onDoubleTap()
+                } else {
+                    lastPress = now
+                }
+            }
         }
     }
 }

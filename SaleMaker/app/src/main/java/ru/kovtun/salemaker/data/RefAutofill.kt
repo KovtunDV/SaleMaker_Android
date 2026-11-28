@@ -35,38 +35,93 @@ object RefFields {
 }
 
 /**
- * Автоподстановка значений из справочника активного комплекта.
- * Ключом поиска может быть любое поле справочника (см. [RefFields]).
- * Результаты кешируются: на каждый уникальный набор «столбец + ключ + текст» — один запрос в БД.
+ * Совпадение значения источника с карточкой справочника по правилу поиска.
+ * Вынесено отдельно, чтобы правила «жёстко/мягко» проверялись одинаково и были покрыты тестами.
+ */
+object AutoMatch {
+
+    /** Совпадает ли значение [src] с одним из столбцов поиска карточки [row]. */
+    fun accepts(row: RefRow, searchFields: List<String>, src: String, exact: Boolean): Boolean {
+        val value = src.trim()
+        if (value.isEmpty()) return false
+        return searchFields.any { field ->
+            val cell = RefFields.value(row, field).trim()
+            if (cell.isEmpty()) false
+            else if (exact) cell.equals(value, ignoreCase = true)
+            else cell.contains(value, ignoreCase = true)
+        }
+    }
+}
+
+/**
+ * Автоподстановка значений из справочника активного комплекта по правилу столбца
+ * ([AutoColumn]): ищем значение входного столбца в справочнике по настроенным столбцам
+ * в заданном порядке, жёстко или мягко.
+ *
+ * Если подстановка неоднозначна (найдено несколько карточек), ручной поиск возвращает
+ * все карточки — пользователь выбирает нужную ([pick]); выбранная карточка действует
+ * для всех столбцов с тем же столбцом-источником, пока значение в источнике не изменится.
+ *
+ * Результаты кешируются: на каждый уникальный набор «столбец + правило + текст» — один запрос.
  */
 class RefAutofill(private val store: Store, private val kitId: String?) {
 
     private val cache = HashMap<String, String>()
 
-    fun clear() = cache.clear()
+    /** Ручной выбор карточки: ключ — индекс входного столбца. */
+    private val picked = HashMap<Int, RefRow>()
+
+    fun clear() {
+        cache.clear()
+        picked.clear()
+    }
+
+    /** Все карточки, найденные по правилу столбца для значения [source]. */
+    fun matches(auto: AutoColumn, source: String): List<RefRow> {
+        val src = source.trim()
+        val kit = kitId ?: return emptyList()
+        if (src.isEmpty() || kit.isBlank()) return emptyList()
+        return runCatching {
+            store.findReferenceMulti(kit, src, auto.searchFields, exactOnly = auto.exact)
+        }.getOrDefault(emptyList())
+    }
+
+    /** Ручной выбор карточки из найденных — применяется ко всем столбцам этого источника. */
+    fun pick(auto: AutoColumn, row: RefRow) {
+        picked[auto.srcCol] = row
+        cache.clear()
+    }
+
+    fun pickedRow(srcCol: Int): RefRow? = picked[srcCol]
 
     fun value(auto: AutoColumn, source: String): String {
         val src = source.trim()
         val kit = kitId ?: return ""
         if (src.isEmpty() || kit.isBlank()) return ""
-        val key = "${auto.id}|${auto.keyField}|${auto.field}|${src.uppercase()}"
+        val key = "${auto.id}|${auto.srcCol}|${auto.searchFields}|${auto.exact}|${auto.field}|${src.uppercase()}"
         cache[key]?.let { return it }
-        val result = runCatching { resolve(auto, src) }.getOrDefault("")
+        val result = runCatching {
+            val row = rowFor(auto, src) ?: return@runCatching ""
+            RefFields.value(row, auto.field)
+        }.getOrDefault("")
         cache[key] = result
         return result
     }
 
-    fun valuesFor(auto: AutoColumn, source: String): List<RefRow> {
-        val src = source.trim()
-        val kit = kitId ?: return emptyList()
-        if (src.isEmpty() || kit.isBlank()) return emptyList()
-        return runCatching { store.findReferenceBy(kit, auto.keyField, src) }.getOrDefault(emptyList())
-    }
+    /** Совместимость: список найденных карточек по правилу столбца. */
+    fun valuesFor(auto: AutoColumn, source: String): List<RefRow> = matches(auto, source)
 
-    private fun resolve(auto: AutoColumn, source: String): String {
-        val kit = kitId ?: return ""
-        val found = store.findReferenceBy(kit, auto.keyField, source)
-        val row = found.firstOrNull() ?: return ""
-        return RefFields.value(row, auto.field)
+    /**
+     * Карточка, по которой берём значения: ручной выбор (если значение источника всё ещё
+     * совпадает с правилом поиска) либо первый результат поиска.
+     */
+    private fun rowFor(auto: AutoColumn, src: String): RefRow? {
+        val manual = picked[auto.srcCol]
+        if (manual != null) {
+            if (AutoMatch.accepts(manual, auto.searchFields, src, auto.exact)) return manual
+            picked.remove(auto.srcCol)
+            cache.clear()
+        }
+        return matches(auto, src).firstOrNull()
     }
 }

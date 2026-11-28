@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
+import ru.kovtun.salemaker.data.Completeness
 import ru.kovtun.salemaker.data.KitInfo
+import ru.kovtun.salemaker.data.Record
 import ru.kovtun.salemaker.data.PackageBuilder
 import ru.kovtun.salemaker.data.Registry
 import ru.kovtun.salemaker.data.Store
@@ -58,9 +60,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Отложенное формирование пакета: ждёт решения по неполным карточкам. */
+private data class BuildCheck(
+    val registry: Registry,
+    val resend: Boolean,
+    val problems: List<Pair<Record, List<String>>>,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ArchiveScreen(store: Store, onBack: () -> Unit) {
+fun ArchiveScreen(store: Store, onBack: () -> Unit, onOpenCard: (String) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var registries by remember { mutableStateOf(store.registries()) }
@@ -68,8 +77,10 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit) {
     var progress by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<PackageBuilder.Result?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // проверка полноты перед формированием пакета
+    var check by remember { mutableStateOf<BuildCheck?>(null) }
 
-    fun buildPackage(reg: Registry, resend: Boolean = false) {
+    fun doBuild(reg: Registry, resend: Boolean) {
         val kit = store.activeKit() ?: run { error = "Нет активного комплекта"; return }
         val records = store.records(reg.id)
         if (records.isEmpty()) {
@@ -98,6 +109,26 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit) {
         }
     }
 
+    /**
+     * Перед формированием проверяем полноту карточек. Контроль включён — формирование
+     * запрещено, пока есть неполные; выключен — показываем предупреждение со списком
+     * проблемных карточек и предложением дозаполнить.
+     */
+    fun buildPackage(reg: Registry, resend: Boolean = false) {
+        val kit = store.activeKit() ?: run { error = "Нет активного комплекта"; return }
+        val records = store.records(reg.id)
+        if (records.isEmpty()) {
+            error = "Реестр пуст — пакет формировать не из чего"
+            return
+        }
+        val problems = Completeness.incomplete(records, kit.config)
+        if (problems.isNotEmpty()) {
+            check = BuildCheck(reg, resend, problems)
+            return
+        }
+        doBuild(reg, resend)
+    }
+
     Scaffold(topBar = {
         TopAppBar(title = { Text("Архив реестров") }, navigationIcon = {
             TextButton(onClick = onBack) { Text("Назад") }
@@ -120,11 +151,20 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit) {
             val open = registries.firstOrNull { it.status == "OPEN" }
             if (open != null) {
                 val openCount = remember(open.id) { store.records(open.id).size }
+                val openProblems = remember(open.id) {
+                    val cfg = store.activeKit()?.config
+                    Completeness.incomplete(store.records(open.id), cfg)
+                }
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF123A2A))) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Открытый реестр", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text(open.name, fontSize = 14.sp)
-                        Text("Записей: $openCount", fontSize = 12.sp, color = Color(0xFF8FA6C4))
+                        Text(
+                            if (openProblems.isEmpty()) "Записей: $openCount"
+                            else "Записей: $openCount · неполных: ${openProblems.size}",
+                            fontSize = 12.sp,
+                            color = if (openProblems.isEmpty()) Color(0xFF8FA6C4) else Color(0xFFE8B23A)
+                        )
                         Button(onClick = { buildPackage(open) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Сформировать пакет на отправку")
                         }
@@ -201,6 +241,68 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit) {
                 }) { Text("Поделиться") }
             },
             dismissButton = { TextButton(onClick = { result = null }) { Text("Закрыть") } }
+        )
+    }
+
+    // полнота данных: список проблемных карточек, тап по карточке — правка записи
+    check?.let { pending ->
+        val strict = Completeness.strict(context)
+        AlertDialog(
+            onDismissRequest = { check = null },
+            title = {
+                Text(if (strict) "Формирование запрещено" else "Есть неполные карточки")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (strict)
+                            "Включён контроль полноты данных: пока не заполнены обязательные поля, " +
+                                "реестр на отправку не формируется. Нажмите на карточку, чтобы исправить."
+                        else
+                            "Реестр можно сформировать, но в нём ${pending.problems.size} карточ(ек) " +
+                                "с незаполненными обязательными полями. Нажмите на карточку, чтобы дозаполнить.",
+                        fontSize = 12.sp
+                    )
+                    LazyColumn(Modifier.height(360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(pending.problems) { (rec, problems) ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2410)),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    check = null
+                                    onOpenCard(rec.id)
+                                }
+                            ) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text(
+                                        rec.serial.ifBlank { "без номера" },
+                                        fontWeight = FontWeight.Bold, fontSize = 13.sp
+                                    )
+                                    Text(
+                                        problems.joinToString("; "),
+                                        fontSize = 10.sp, color = Color(0xFFE8B23A)
+                                    )
+                                    Text("нажмите, чтобы исправить", fontSize = 9.sp, color = Color(0xFF8FA6C4))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (strict) {
+                    TextButton(onClick = { check = null }) { Text("Понятно") }
+                } else {
+                    TextButton(onClick = {
+                        val target = pending.registry
+                        val resend = pending.resend
+                        check = null
+                        doBuild(target, resend)
+                    }) { Text("Сформировать всё равно", color = Color(0xFFFFC46B)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { check = null }) { Text("Отмена") }
+            }
         )
     }
 }
@@ -479,6 +581,23 @@ private fun AppOptionsTab(store: Store) {
             "Поиск идёт по включённым столбцам в этом порядке. В окне поиска столбцы можно " +
                 "выключить тапом по чипу — набор запоминается и действует во всей программе, " +
                 "включая «Сбор данных».",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+
+        Spacer(Modifier.height(4.dp))
+        Text("Контроль полноты данных", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(
+                checked = (values[Completeness.KEY_STRICT] ?: "0") == "1",
+                onCheckedChange = { put(Completeness.KEY_STRICT, if (it) "1" else "0") }
+            )
+            Text("Запретить формирование реестра при неполных карточках", fontSize = 13.sp)
+        }
+        Text(
+            "Взведено — реестр на отправку не формируется, пока в карточках не заполнены " +
+                "обязательные поля: вендор, модель, состояние, обязательные поля чек-листа " +
+                "и обязательные фото. Снято — реестр формируется с предупреждением: " +
+                "приложение перечислит неполные карточки, тап по карточке открывает её на дозаполнение.",
             fontSize = 11.sp, color = Color(0xFF8FA6C4)
         )
 

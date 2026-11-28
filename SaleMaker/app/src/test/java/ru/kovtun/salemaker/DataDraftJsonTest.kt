@@ -57,12 +57,12 @@ class DataDraftJsonTest {
     @Test
     fun `ключ поиска и имена столбцов сохраняются, старый формат мигрирует`() {
         DataDraft.colTitles[0] = "Серийный номер"
-        DataDraft.autoCols.add(AutoColumn(title = "Тип", srcCol = 0, keyField = "name", field = "type"))
+        DataDraft.autoCols.add(AutoColumn(title = "Тип", srcCol = 0, searchFields = listOf("name"), field = "type"))
         val json = DataDraft.toJson()
         DataDraft.newTable()
         DataDraft.fromJson(json)
         assertEquals("Серийный номер", DataDraft.colTitle(0))
-        assertEquals("name", DataDraft.autoCols[0].keyField)
+        assertEquals(listOf("name"), DataDraft.autoCols[0].searchFields)
 
         // старый формат: флаг bySerial вместо keyField
         val legacy = JSONObject().apply {
@@ -83,7 +83,7 @@ class DataDraftJsonTest {
         }
         DataDraft.newTable()
         DataDraft.fromJson(legacy)
-        assertEquals("pp", DataDraft.autoCols[0].keyField)
+        assertEquals(listOf("pp"), DataDraft.autoCols[0].searchFields)
     }
 
     @Test

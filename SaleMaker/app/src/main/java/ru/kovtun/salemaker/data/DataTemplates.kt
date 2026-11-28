@@ -96,18 +96,7 @@ object DataTemplates {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val autosArr = JSONArray()
-        autos.forEach { a ->
-            autosArr.put(
-                JSONObject().apply {
-                    put("id", a.id)
-                    put("title", a.title)
-                    put("src", a.srcCol)
-                    put("keyField", a.keyField)
-                    put("field", a.field)
-                    put("dup", a.dupCheck)
-                }
-            )
-        }
+        autos.forEach { a -> autosArr.put(a.toJson()) }
         items.add(
             JSONObject().apply {
                 put("id", id)
@@ -150,16 +139,9 @@ object DataTemplates {
             val autos = item.optJSONArray("autos") ?: JSONArray()
             for (i in 0 until autos.length()) {
                 val a = autos.optJSONObject(i) ?: continue
-                DataDraft.autoCols.add(
-                    AutoColumn(
-                        id = a.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        title = a.optString("title", "Столбец"),
-                        srcCol = a.optInt("src", 0).coerceIn(0, DataDraft.cols - 1),
-                        keyField = a.optString("keyField", "serial"),
-                        field = a.optString("field", "name"),
-                        dupCheck = a.optBoolean("dup", false),
-                    )
-                )
+                val col = AutoColumn.fromJson(a)
+                col.srcCol = col.srcCol.coerceIn(0, DataDraft.cols - 1)
+                DataDraft.autoCols.add(col)
             }
             DataDraft.sequential = item.optBoolean("seq", true)
             DataDraft.block = item.optInt("block", 0).coerceAtLeast(0)

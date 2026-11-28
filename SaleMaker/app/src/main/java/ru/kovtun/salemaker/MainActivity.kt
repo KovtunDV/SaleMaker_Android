@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import ru.kovtun.salemaker.data.CheckList
 import ru.kovtun.salemaker.data.Completeness
 import ru.kovtun.salemaker.data.DataLists
 import ru.kovtun.salemaker.data.KitImporter
@@ -96,6 +97,8 @@ sealed interface Screen {
     data object DataCapture : Screen
     /** Просмотр и дополнение загруженного списка (таблица из пакета АПК). */
     data class DataList(val id: String) : Screen
+    /** Чекование списка: сверка отсканированных значений с загруженным списком. */
+    data object Check : Screen
 }
 
 @Composable
@@ -114,6 +117,9 @@ fun SaleMakerApp() {
     LaunchedEffect(Unit) {
         if (!cameraGranted) cameraPermission.launch(Manifest.permission.CAMERA)
     }
+
+    // сессия чекования списка переживает перезапуск приложения
+    remember { CheckList.load(context); 0 }
 
     var crash by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -200,6 +206,7 @@ fun SaleMakerApp() {
             onArchive = { screen = Screen.Archive },
             onSettings = { screen = Screen.Settings },
             onDataCapture = { screen = Screen.DataCapture },
+            onCheckList = { screen = Screen.Check },
         )
 
         Screen.Work -> WorkScreen(
@@ -255,6 +262,10 @@ fun SaleMakerApp() {
                             cardSerial = value
                             Screen.Card(target.recordId)
                         }
+                        is ScanTarget.Check -> {
+                            CheckList.pendingScan = value
+                            Screen.Check
+                        }
                         else -> Screen.Home
                     }
                 }
@@ -302,6 +313,7 @@ fun SaleMakerApp() {
                     is ScanTarget.Work -> Screen.Work
                     is ScanTarget.Card -> Screen.Card(t.recordId)
                     is ScanTarget.DataCell -> Screen.DataCapture
+                    is ScanTarget.Check -> Screen.Check
                 }
             },
           )
@@ -333,6 +345,15 @@ fun SaleMakerApp() {
             listId = s.id,
             onBack = { screen = Screen.DataCapture },
         )
+
+        Screen.Check -> CheckScreen(
+            onBack = { screen = Screen.Home },
+            onScan = {
+                scanTarget = ScanTarget.Check
+                scanEpoch++
+                screen = Screen.Scan
+            },
+        )
     }
 }
 
@@ -359,6 +380,8 @@ sealed interface ScanTarget {
     data class Card(val recordId: String?) : ScanTarget
     /** row = 0 — строка ввода, row = 1..N — заполненная строка таблицы сбора данных. */
     data class DataCell(val row: Int, val col: Int, val sequential: Boolean) : ScanTarget
+    /** Значение уходит в чекование списка (сверка). */
+    data object Check : ScanTarget
 }
 
 // ------------------------------------------------------------------ главный экран
@@ -374,6 +397,7 @@ fun HomeScreen(
     onArchive: () -> Unit,
     onSettings: () -> Unit,
     onDataCapture: () -> Unit,
+    onCheckList: () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember { Store(context) }
@@ -555,6 +579,23 @@ fun HomeScreen(
 
             OutlinedButton(onClick = onDataCapture, modifier = Modifier.fillMaxWidth()) {
                 Text("Сбор данных (таблица)")
+            }
+
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Чекование списка", fontWeight = FontWeight.Bold)
+                    if (CheckList.isLoaded()) {
+                        Text(
+                            "${CheckList.title} · отмечено ${CheckList.markedCount} из ${CheckList.total}",
+                            fontSize = 12.sp, color = Color(0xFF8FA6C4)
+                        )
+                    } else {
+                        Text("Загрузите список и сверяйте отсканированные значения", fontSize = 12.sp)
+                    }
+                    Button(onClick = onCheckList, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (CheckList.isLoaded()) "Продолжить чекование" else "Начать чекование")
+                    }
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

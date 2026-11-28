@@ -137,6 +137,9 @@ object AutoFillSource {
     }
 
     /** Локальная копия документа (XlsxReader работает с File). */
+    fun localCopy(context: Context, uri: String): File? = localFile(context, uri)
+
+    /** Локальная копия документа (XlsxReader работает с File). */
     private fun localFile(context: Context, uri: String): File? = runCatching {
         val parsed = Uri.parse(uri)
         val dest = File(context.cacheDir, "autofill_" + (parsed.lastPathSegment?.hashCode() ?: uri.hashCode()) + ".src")

@@ -191,4 +191,53 @@ object Util {
         }
         return "$count $word"
     }
+
+    // ---------------------------------------------------------------- звуки чекования
+
+    /** Настройка звуков при чековании списка (по умолчанию включены). */
+    const val KEY_CHECK_SOUND = "check_sound"
+
+    fun checkSoundEnabled(context: Context): Boolean =
+        (settings(context)[KEY_CHECK_SOUND] ?: "1") != "0"
+
+    /** Вид сигнала: успешная запись, нет совпадений, дублирование. */
+    enum class CheckSound { SUCCESS, FAIL, DUPLICATE }
+
+    /**
+     * Короткие сигналы чекования (в фоне, чтобы не задерживать поиск):
+     * успех — два пика, не найдено — низкий сигнал, дублирование — три пика.
+     */
+    fun playCheckSound(context: Context, sound: CheckSound) {
+        if (!checkSoundEnabled(context)) return
+        val volume = 90
+        Thread {
+            val tone = runCatching {
+                android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, volume)
+            }.getOrNull() ?: return@Thread
+            try {
+                when (sound) {
+                    CheckSound.SUCCESS -> {
+                        tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 70)
+                        Thread.sleep(110)
+                        tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 90)
+                        Thread.sleep(150)
+                    }
+                    CheckSound.FAIL -> {
+                        tone.startTone(android.media.ToneGenerator.TONE_PROP_NACK, 300)
+                        Thread.sleep(340)
+                    }
+                    CheckSound.DUPLICATE -> {
+                        repeat(3) {
+                            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 60)
+                            Thread.sleep(100)
+                        }
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // поток прерывается при закрытии приложения — ничего не делаем
+            } finally {
+                runCatching { tone.release() }
+            }
+        }.apply { isDaemon = true }.start()
+    }
 }

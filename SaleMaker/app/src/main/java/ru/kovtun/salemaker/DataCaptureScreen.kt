@@ -367,14 +367,7 @@ fun DataCaptureScreen(
                             val isDup = dupAuto.getOrNull(index)?.contains(v.trim().uppercase()) == true
                             ValueCell(v, AUTO_W, dup = isDup, muted = true, onClick = null)
                         }
-                        Box(
-                            Modifier.size(width = 30.dp, height = ROW_H).clickable {
-                                DataDraft.deleteRow(rowIndex)
-                                resolver.clear()
-                                persist()
-                            },
-                            contentAlignment = Alignment.Center
-                        ) { Text("✕", fontSize = 13.sp, color = Color(0xFF7F8FA6)) }
+                        // удаление строки — через меню по тапу на номере строки (без отдельного крестика)
                     }
                 }
                 }
@@ -1627,6 +1620,8 @@ private fun TableEntryCard(
     onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    // удаление таблицы — только после подтверждения
+    var confirmDelete by remember(entry.id) { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
         Row(
             Modifier.fillMaxWidth().padding(10.dp),
@@ -1642,11 +1637,29 @@ private fun TableEntryCard(
                 )
             }
             TextButton(onClick = onOpen) { Text(openLabel, fontSize = 11.sp) }
-            TextButton(onClick = {
-                DataTables.delete(context, entry.id)
-                onDelete()
-            }) { Text("✕", fontSize = 12.sp, color = DUP) }
+            TextButton(onClick = { confirmDelete = true }) { Text("✕", fontSize = 12.sp, color = DUP) }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Удалить таблицу?", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "Таблица «${entry.name}» и её файлы будут удалены безвозвратно. " +
+                        "Действие нельзя отменить.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    DataTables.delete(context, entry.id)
+                    onDelete()
+                }) { Text("Удалить", color = Color(0xFFFF8A95)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } }
+        )
     }
 }
 

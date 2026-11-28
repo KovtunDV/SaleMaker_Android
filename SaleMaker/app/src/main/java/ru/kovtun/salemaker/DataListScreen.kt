@@ -62,6 +62,7 @@ fun DataListScreen(listId: String, onBack: () -> Unit) {
     var filter by remember { mutableStateOf("") }
     var editCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var addRow by remember { mutableStateOf(false) }
+    var deleteRow by remember { mutableStateOf<Int?>(null) }
     var dirty by remember { mutableStateOf(false) }
 
     val current = list
@@ -257,11 +258,8 @@ fun DataListScreen(listId: String, onBack: () -> Unit) {
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        val rows = current.rows.toMutableList()
-                        if (rowIndex < rows.size) rows.removeAt(rowIndex)
-                        list = current.copy(rows = rows)
-                        dirty = true
-                        message = "Строка ${rowIndex + 1} удалена"
+                        // удаление строки — только после подтверждения
+                        deleteRow = rowIndex
                         editCell = null
                     }) { Text("Удалить строку", color = Color(0xFFFF8A95), fontSize = 12.sp) }
                     TextButton(onClick = { editCell = null }) { Text("Отмена") }
@@ -318,6 +316,32 @@ fun DataListScreen(listId: String, onBack: () -> Unit) {
                 }) { Text("Добавить") }
             },
             dismissButton = { TextButton(onClick = { addRow = false }) { Text("Отмена") } }
+        )
+    }
+
+    // ------------------------------------------------------------------ удаление строки
+    deleteRow?.let { rowIndex ->
+        AlertDialog(
+            onDismissRequest = { deleteRow = null },
+            title = { Text("Удалить строку?", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "Строка ${rowIndex + 1} будет удалена из таблицы. Действие нельзя отменить " +
+                        "без повторного сохранения файла.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val rows = current.rows.toMutableList()
+                    if (rowIndex < rows.size) rows.removeAt(rowIndex)
+                    list = current.copy(rows = rows)
+                    dirty = true
+                    message = "Строка ${rowIndex + 1} удалена"
+                    deleteRow = null
+                }) { Text("Удалить", color = Color(0xFFFF8A95)) }
+            },
+            dismissButton = { TextButton(onClick = { deleteRow = null }) { Text("Отмена") } }
         )
     }
 }

@@ -87,6 +87,7 @@ object DataTemplates {
         cols: Int,
         titles: List<String>,
         dup: List<Boolean>,
+        group: List<Boolean> = emptyList(),
         autofill: AutoFill,
         sequential: Boolean,
         block: Int,
@@ -103,6 +104,7 @@ object DataTemplates {
                 put("cols", cols)
                 put("titles", JSONArray(titles))
                 put("dup", JSONArray(dup))
+                put("group", JSONArray(group))
                 put("autofill", autofill.toJson())
                 put("seq", sequential)
                 put("block", block)
@@ -132,6 +134,10 @@ object DataTemplates {
             val dup = item.optJSONArray("dup") ?: JSONArray()
             for (i in 0 until minOf(dup.length(), DataDraft.cols)) {
                 DataDraft.inputDup[i] = dup.optBoolean(i)
+            }
+            val group = item.optJSONArray("group") ?: JSONArray()
+            for (i in 0 until minOf(group.length(), DataDraft.cols)) {
+                DataDraft.groupFlags[i] = group.optBoolean(i)
             }
 
             DataDraft.autofill = item.optJSONObject("autofill")?.let { AutoFill.fromJson(it) }

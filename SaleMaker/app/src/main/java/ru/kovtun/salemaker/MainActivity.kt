@@ -266,6 +266,10 @@ fun SaleMakerApp() {
                             CheckList.pendingScan = value
                             Screen.Check
                         }
+                        is ScanTarget.CheckField -> {
+                            CheckList.pendingField = value
+                            Screen.Check
+                        }
                         else -> Screen.Home
                     }
                 }
@@ -285,6 +289,10 @@ fun SaleMakerApp() {
                     // сканирование вызвано из «Сбора данных» — заполняем активную ячейку
                     acceptDataCell(target, row.serial)
                     store.log("scan", "В ячейку записано ${row.serial} (из справочника)")
+                } else if (target is ScanTarget.Check || target is ScanTarget.CheckField) {
+                    // чекование: выбранное совпадение возвращается в поле сверки
+                    CheckList.pendingField = row.serial
+                    screen = Screen.Check
                 } else {
                     var reg = registry
                     if (reg == null) {
@@ -307,13 +315,18 @@ fun SaleMakerApp() {
                     screen = Screen.Card(recId)
                 }
             },
-            workLabel = if (scanTarget is ScanTarget.DataCell) "В ЯЧЕЙКУ" else "В РАБОТУ",
+            workLabel = when {
+                scanTarget is ScanTarget.DataCell -> "В ЯЧЕЙКУ"
+                scanTarget is ScanTarget.Check || scanTarget is ScanTarget.CheckField -> "В ПОЛЕ"
+                else -> "В РАБОТУ"
+            },
             onCancel = {
                 screen = when (val t = scanTarget) {
                     is ScanTarget.Work -> Screen.Work
                     is ScanTarget.Card -> Screen.Card(t.recordId)
                     is ScanTarget.DataCell -> Screen.DataCapture
                     is ScanTarget.Check -> Screen.Check
+                    is ScanTarget.CheckField -> Screen.Check
                 }
             },
           )
@@ -353,6 +366,11 @@ fun SaleMakerApp() {
                 scanEpoch++
                 screen = Screen.Scan
             },
+            onScanField = {
+                scanTarget = ScanTarget.CheckField
+                scanEpoch++
+                screen = Screen.Scan
+            },
         )
     }
 }
@@ -382,6 +400,8 @@ sealed interface ScanTarget {
     data class DataCell(val row: Int, val col: Int, val sequential: Boolean) : ScanTarget
     /** Значение уходит в чекование списка (сверка). */
     data object Check : ScanTarget
+    /** Разовое сканирование в поле «Значение для сверки» (без сразу запуска поиска). */
+    data object CheckField : ScanTarget
 }
 
 // ------------------------------------------------------------------ главный экран

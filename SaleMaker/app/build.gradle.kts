@@ -12,8 +12,8 @@ android {
         applicationId = "ru.kovtun.salemaker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 66
-        versionName = "1.34.0"
+        versionCode = 67
+        versionName = "1.35.0"
         // ABI. По умолчанию — универсальная сборка (боевые устройства).
         // Переопределяется без правки файла:
         //   -Pabis=arm64-v8a        -> сборка только под arm64 (для мессенджеров, ~40 МБ)

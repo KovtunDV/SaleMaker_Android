@@ -1,8 +1,10 @@
 package ru.kovtun.salemaker
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,6 +67,9 @@ import ru.kovtun.salemaker.data.DataTables
 import ru.kovtun.salemaker.data.Util
 import ru.kovtun.salemaker.data.XlsxWriter
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val CHECK_BG = Color(0xFF0E1520)
 private val CHECK_MUTED = Color(0xFF8FA6C4)
@@ -77,13 +83,14 @@ private val CHECK_ERR = Color(0xFFFF8A95)
  * или отсканированного значения по выбранным столбцам и отметка найденной строки.
  *
  * Найденные строки подсвечиваются зелёным; при неоднозначности — выбор строки,
- * при повторе — «переписать / отказаться».
+ * при повторе — «переписать / отказаться»; можно сверить весь список пакетно.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CheckScreen(
     onBack: () -> Unit,
     onScan: () -> Unit,
+    onScanField: () -> Unit,
 ) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
@@ -95,16 +102,18 @@ fun CheckScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showOpen by remember { mutableStateOf(false) }
     var showSave by remember { mutableStateOf(false) }
+    var showMatch by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var notFound by remember { mutableStateOf<String?>(null) }
+    var confirmWrite by remember { mutableStateOf<Pair<CheckRow, String>?>(null) }
     var choose by remember { mutableStateOf<List<CheckRow>?>(null) }
     var duplicate by remember { mutableStateOf<CheckRow?>(null) }
     var pending by remember { mutableStateOf("") }
     var editRow by remember { mutableStateOf<CheckRow?>(null) }
+    var deleteSessionId by remember { mutableStateOf<CheckList.SessionEntry?>(null) }
 
     val rows = remember(tick, CheckList.rows.size, CheckList.sort, CheckList.markedCount) { CheckList.visibleRows() }
     val hScroll = rememberScrollState()
-    // строка состояния вынесена в значение: иначе подзаголовок не обновляется при загрузке
     val sortLabel = remember(tick) { CheckList.sort.label }
     val statusText = remember(tick) {
         if (!CheckList.isLoaded()) "Список не загружен"
@@ -117,12 +126,15 @@ fun CheckScreen(
         Util.playCheckSound(context, Util.CheckSound.SUCCESS)
         message = "Записано в строку №${row.number}: $value"
         error = null
-        query = ""                     // поле очищается для следующего значения
+        query = ""
         tick++
-        if (CheckList.sequential) onScan()
     }
 
-    fun applyValue(raw: String) {
+    /**
+     * Разбор введённого/отсканированного значения.
+     * @param fromScanner значение пришло из камеры — только тогда работает поточный режим
+     */
+    fun applyValue(raw: String, fromScanner: Boolean) {
         val value = raw.trim()
         if (value.isEmpty()) return
         if (!CheckList.isLoaded()) {
@@ -139,10 +151,19 @@ fun CheckScreen(
                 message = null
                 query = ""
                 Util.playCheckSound(context, Util.CheckSound.FAIL)
-                // в поточном режиме спрашиваем: продолжать сканирование или остановиться
-                if (CheckList.sequential) notFound = value
+                // в поточном режиме спрашиваем, продолжать ли сканирование
+                if (fromScanner && CheckList.sequential) notFound = value
             }
-            is CheckResult.Write -> write(result.row, value)
+            is CheckResult.Write -> {
+                if (Util.checkConfirm(context)) {
+                    // результат показываем на подтверждение
+                    confirmWrite = result.row to value
+                    Util.playCheckSound(context, Util.CheckSound.SUCCESS)
+                } else {
+                    write(result.row, value)
+                    if (fromScanner && CheckList.sequential) onScan()
+                }
+            }
             is CheckResult.Choose -> {
                 pending = value
                 choose = result.candidates
@@ -155,13 +176,23 @@ fun CheckScreen(
         }
     }
 
-    // значение из сканера
+    // значение из сканера — сразу в разбор
     LaunchedEffect(CheckList.pendingScan) {
         val scanned = CheckList.pendingScan ?: return@LaunchedEffect
         CheckList.pendingScan = null
         query = scanned
-        applyValue(scanned)
+        applyValue(scanned, fromScanner = true)
     }
+
+    // значение из сканера — только в поле ввода (разовый цикл, без поиска)
+    LaunchedEffect(CheckList.pendingField) {
+        val scanned = CheckList.pendingField ?: return@LaunchedEffect
+        CheckList.pendingField = null
+        query = scanned
+        message = "В поле подставлено значение из сканера — нажмите «Найти»"
+    }
+
+    BackHandler { onBack() }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -192,10 +223,17 @@ fun CheckScreen(
                             "Каждой записи присваивается её порядковый номер из оригинала.",
                         fontSize = 12.sp, color = CHECK_MUTED, modifier = Modifier.padding(top = 8.dp)
                     )
-                    Button(
-                        onClick = { showLoad = true },
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
-                    ) { Text("Загрузить список") }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(onClick = { showLoad = true }, modifier = Modifier.weight(1f)) {
+                            Text("Загрузить список")
+                        }
+                        OutlinedButton(onClick = { showOpen = true }, modifier = Modifier.weight(1f)) {
+                            Text("Открыть")
+                        }
+                    }
                     error?.let {
                         Text(it, color = CHECK_ERR, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                     }
@@ -204,27 +242,37 @@ fun CheckScreen(
             }
 
             // поле ввода / сканирование
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                    // двойной тап ловим в первой фазе: поле ввода не отдаёт обычные события
+                    .onDoubleTapOnly { onScanField() }
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Значение для сверки", fontSize = 13.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(onClick = { applyValue(query) }) { Text("Найти", fontSize = 12.sp) }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Значение для сверки", fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { applyValue(query, fromScanner = false) }) { Text("Найти", fontSize = 12.sp) }
+                }
             }
+            Text(
+                "Двойной тап по полю — разовое сканирование в это поле",
+                Modifier.padding(horizontal = 12.dp), fontSize = 10.sp, color = CHECK_MUTED
+            )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(onClick = onScan, modifier = Modifier.weight(1f)) {
-                    Text(if (CheckList.sequential) "Сканировать ( поток )" else "Сканировать", fontSize = 12.sp)
+                    Text("Сканировать", fontSize = 12.sp)
                 }
                 OutlinedButton(onClick = { showLoad = true }) { Text("Загрузить", fontSize = 12.sp) }
                 OutlinedButton(onClick = { showOpen = true }) { Text("Открыть", fontSize = 12.sp) }
@@ -237,7 +285,7 @@ fun CheckScreen(
                 Text(it, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 11.sp, color = CHECK_ERR)
             }
 
-            // порядок строк (выпадающий список) + сохранение результата
+            // порядок строк (выпадающий список) + сохранение + сверка со списком
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -261,13 +309,19 @@ fun CheckScreen(
                         }
                     }
                 }
+                OutlinedButton(onClick = { showMatch = true }) { Text("Сверка со списком", fontSize = 11.sp) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Button(onClick = { showSave = true }, modifier = Modifier.weight(1f)) {
-                    Text("Сохранить результат", fontSize = 12.sp)
+                    Text("Сохранить", fontSize = 12.sp)
                 }
             }
 
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
                     .horizontalScroll(hScroll),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -363,7 +417,23 @@ fun CheckScreen(
         )
     }
 
-    // ------------------------------------------------------------ открыть сохранённую сессию
+    if (showMatch) {
+        MatchListDialog(
+            onDismiss = { showMatch = false },
+            onDone = { text ->
+                message = text
+                CheckList.save(context)
+                showMatch = false
+                tick++
+            },
+            onError = { text ->
+                error = text
+                showMatch = false
+            }
+        )
+    }
+
+    // ------------------------------------------------------------ сохранённые сессии
     if (showOpen) {
         val sessions = remember(showOpen, tick) { CheckList.sessions(context) }
         AlertDialog(
@@ -390,6 +460,11 @@ fun CheckScreen(
                                                 "отмечено ${entry.marked} из ${entry.total}",
                                             fontSize = 10.sp, color = CHECK_MUTED
                                         )
+                                        Text(
+                                            "Изменён: " + SimpleDateFormat("dd.MM.yy HH:mm", Locale("ru"))
+                                                .format(Date(entry.updatedAt)),
+                                            fontSize = 10.sp, color = CHECK_MUTED
+                                        )
                                     }
                                     TextButton(onClick = {
                                         if (CheckList.open(context, entry.id)) {
@@ -402,10 +477,9 @@ fun CheckScreen(
                                             error = "Не удалось открыть список чекования"
                                         }
                                     }) { Text("Открыть", fontSize = 11.sp) }
-                                    TextButton(onClick = {
-                                        CheckList.deleteSession(context, entry.id)
-                                        tick++
-                                    }) { Text("✕", fontSize = 12.sp, color = CHECK_ERR) }
+                                    TextButton(onClick = { deleteSessionId = entry }) {
+                                        Text("✕", fontSize = 12.sp, color = CHECK_ERR)
+                                    }
                                 }
                             }
                         }
@@ -416,7 +490,29 @@ fun CheckScreen(
         )
     }
 
-    // ------------------------------------------------------------ сохранение результата
+    // подтверждение удаления сохранённого чекования
+    deleteSessionId?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleteSessionId = null },
+            title = { Text("Удалить чекование?", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "«${entry.name}» и все отметки сверки будут удалены безвозвратно.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CheckList.deleteSession(context, entry.id)
+                    deleteSessionId = null
+                    message = "Чекование «${entry.name}» удалено"
+                    tick++
+                }) { Text("Удалить", color = CHECK_ERR) }
+            },
+            dismissButton = { TextButton(onClick = { deleteSessionId = null }) { Text("Отмена") } }
+        )
+    }
+
     if (showSave) {
         SaveResultDialog(
             onDismiss = { showSave = false },
@@ -424,7 +520,28 @@ fun CheckScreen(
         )
     }
 
-    // ------------------------------------------------------------ не найдено в потоке
+    // подтверждение найденной записи (настройка «спрашивать перед вводом»)
+    confirmWrite?.let { (row, value) ->
+        AlertDialog(
+            onDismissRequest = { confirmWrite = null },
+            title = { Text("Найдена запись", fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Строка №${row.number}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(CheckRules.rowCaption(row, CheckList.columns, 4), fontSize = 12.sp, color = CHECK_MUTED)
+                    Text("Внести значение «$value» в эту строку?", fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmWrite = null
+                    write(row, value)
+                }) { Text("Записать") }
+            },
+            dismissButton = { TextButton(onClick = { confirmWrite = null }) { Text("Отмена") } }
+        )
+    }
+
     notFound?.let { value ->
         AlertDialog(
             onDismissRequest = { notFound = null },
@@ -447,7 +564,6 @@ fun CheckScreen(
         )
     }
 
-    // выбор строки при нескольких совпадениях
     choose?.let { candidates ->
         AlertDialog(
             onDismissRequest = { choose = null },
@@ -491,7 +607,6 @@ fun CheckScreen(
         )
     }
 
-    // переписать уже заполненную строку
     duplicate?.let { row ->
         AlertDialog(
             onDismissRequest = { duplicate = null },
@@ -518,7 +633,6 @@ fun CheckScreen(
         )
     }
 
-    // правка отметки строки
     editRow?.let { row ->
         var value by remember(row.number) { mutableStateOf(row.mark) }
         AlertDialog(
@@ -558,6 +672,146 @@ fun CheckScreen(
             }
         )
     }
+}
+
+// ------------------------------------------------------------------ сверка со списком
+
+/**
+ * Пакетная сверка: значения выбранного списка (таблица «Сбора данных» или загруженный список)
+ * ищутся в таблице чекования по выбранным столбцам и переносятся в «Сверку».
+ */
+@Composable
+private fun MatchListDialog(
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val sources = remember { DataTables.list(context) }
+    var sourceId by remember { mutableStateOf(sources.firstOrNull()?.id.orEmpty()) }
+    var sourceTable by remember { mutableStateOf(sources.firstOrNull()?.let { CheckLoader.sourceTable(context, it) }) }
+    var valueCol by remember { mutableStateOf(0) }
+    var hard by remember { mutableStateOf(CheckList.hard) }
+    var cols by remember { mutableStateOf(CheckList.searchCols) }
+
+    fun select(id: String) {
+        sourceId = id
+        val entry = sources.firstOrNull { it.id == id }
+        sourceTable = entry?.let { CheckLoader.sourceTable(context, it) }
+        valueCol = 0
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Сверка со списком", fontSize = 15.sp) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("1. Список с данными", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (sources.isEmpty()) {
+                    Text("Нет сохранённых таблиц и списков.", fontSize = 12.sp, color = CHECK_MUTED)
+                }
+                sources.forEach { entry ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { select(entry.id) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = sourceId == entry.id, onClick = { select(entry.id) })
+                        Text(
+                            "${entry.name} (" + Util.pluralRows(entry.rows) + ")",
+                            fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val table = sourceTable
+                if (table != null && table.columns.isNotEmpty()) {
+                    Text("2. Столбец со значением для сверки", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Column(
+                        Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState())
+                    ) {
+                        table.columns.forEachIndexed { index, title ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { valueCol = index },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = valueCol == index, onClick = { valueCol = index })
+                                Text(
+                                    title, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Text("3. Поиск в листе чекования", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = hard, onCheckedChange = { hard = it }, modifier = Modifier.size(28.dp))
+                        Text("Жёсткий поиск", fontSize = 12.sp)
+                    }
+                    Text("Столбцы для поиска (до 3)", fontSize = 11.sp, color = CHECK_MUTED)
+                    val ordered = cols + CheckList.columns.indices.filter { it !in cols }
+                    ordered.take(12).forEach { index ->
+                        val order = cols.indexOf(index)
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                cols = if (order >= 0) cols - index
+                                else if (cols.size < 3) cols + index else cols
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = order >= 0, onCheckedChange = null, modifier = Modifier.size(26.dp))
+                            Text(
+                                if (order >= 0) "${order + 1}. ${CheckList.columns.getOrElse(index) { "" }}"
+                                else CheckList.columns.getOrElse(index) { "" },
+                                fontSize = 11.sp,
+                                color = if (order >= 0) CHECK_OK else Color.Unspecified,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val table = sourceTable
+                when {
+                    table == null || table.columns.isEmpty() -> onError("Выберите список с данными")
+                    cols.isEmpty() -> onError("Выберите столбцы поиска в листе чекования")
+                    else -> {
+                        CheckList.searchCols = cols
+                        CheckList.hard = hard
+                        var written = 0
+                        var already = 0
+                        var missed = 0
+                        table.rows.forEach { sourceRow ->
+                            val value = sourceRow.getOrElse(valueCol) { "" }.trim()
+                            if (value.isEmpty()) return@forEach
+                            val found = CheckRules.find(CheckList.rows, value, cols, hard)
+                            when {
+                                found.isEmpty() -> missed++
+                                found.any { !it.marked } -> {
+                                    CheckList.mark(found.first { !it.marked }.number, value)
+                                    written++
+                                }
+                                else -> already++
+                            }
+                        }
+                        Util.playCheckSound(
+                            context,
+                            if (written > 0) Util.CheckSound.SUCCESS else Util.CheckSound.FAIL
+                        )
+                        onDone(
+                            "Сверка со списком: перенесено $written, уже было $already, не найдено $missed"
+                        )
+                    }
+                }
+            }) { Text("Провести сверку") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 // ------------------------------------------------------------------ загрузка данных
@@ -728,6 +982,7 @@ private fun CheckSettingsDialog(
     var hard by remember { mutableStateOf(CheckList.hard) }
     var sequential by remember { mutableStateOf(CheckList.sequential) }
     var sound by remember { mutableStateOf(Util.checkSoundEnabled(context)) }
+    var confirm by remember { mutableStateOf(Util.checkConfirm(context)) }
     var selected by remember { mutableStateOf(CheckList.searchCols) }
 
     AlertDialog(
@@ -772,6 +1027,14 @@ private fun CheckSettingsDialog(
                     Checkbox(checked = sound, onCheckedChange = { sound = it }, modifier = Modifier.size(28.dp))
                     Text("Звуки: успех — 2 пика, не найдено — сигнал, дублирование — 3 пика", fontSize = 12.sp)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = confirm, onCheckedChange = { confirm = it }, modifier = Modifier.size(28.dp))
+                    Text(
+                        "Показывать найденную запись на подтверждение ввода " +
+                            "(снято — применять сразу со звуком)",
+                        fontSize = 12.sp
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(onClick = { onClearMarks() }, modifier = Modifier.fillMaxWidth()) {
                     Text("Очистить отметки сверки", fontSize = 12.sp)
@@ -787,6 +1050,7 @@ private fun CheckSettingsDialog(
                 CheckList.hard = hard
                 CheckList.sequential = sequential
                 Util.saveSetting(context, Util.KEY_CHECK_SOUND, if (sound) "1" else "0")
+                Util.saveSetting(context, Util.KEY_CHECK_CONFIRM, if (confirm) "1" else "0")
                 CheckList.save(context)
                 onChanged()
                 onDismiss()
@@ -796,13 +1060,9 @@ private fun CheckSettingsDialog(
     )
 }
 
-private val NUM_W = 44.dp
-private val MARK_W = 120.dp
-private val COL_W = 130.dp
-
 /**
  * Сохранение результата чекования — как в «Сборе данных»: формат CSV/Excel,
- * запись в рабочую папку или «Поделиться».
+ * запись в рабочую папку или «Поделиться» (перед отправкой файл тоже пишется в папку).
  */
 @Composable
 private fun SaveResultDialog(
@@ -844,9 +1104,13 @@ private fun SaveResultDialog(
         }
     }.getOrNull()
 
+    fun saveToFolder(file: File): Boolean = DataTables.writeFileToFolder(
+        context, file.name, DataTables.mimeOf(format), file.readBytes()
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Сохранить результат", fontSize = 15.sp) },
+        title = { Text("Сохранить", fontSize = 15.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -864,7 +1128,7 @@ private fun SaveResultDialog(
                     if (folder.isBlank())
                         "Рабочая папка не выбрана (Настройки → Приложение → «Место хранения рабочих файлов»). " +
                             "Файл можно передать кнопкой «Поделиться»."
-                    else "Файл будет записан в папку: $folder",
+                    else "Файл записывается в папку: $folder",
                     fontSize = 10.sp, color = CHECK_MUTED
                 )
             }
@@ -872,12 +1136,7 @@ private fun SaveResultDialog(
         confirmButton = {
             TextButton(onClick = {
                 val file = exportFile()
-                val ok = file != null && DataTables.writeFileToFolder(
-                    context,
-                    file.name,
-                    DataTables.mimeOf(format),
-                    file.readBytes(),
-                )
+                val ok = file != null && saveToFolder(file)
                 onMessage(
                     if (ok) "Результат сохранён в папку: $folder"
                     else if (folder.isBlank()) "Рабочая папка не выбрана — используйте «Поделиться»"
@@ -892,6 +1151,8 @@ private fun SaveResultDialog(
                 TextButton(onClick = {
                     val file = exportFile()
                     if (file != null) {
+                        // файл сначала сохраняется в папку, затем передаётся
+                        val saved = saveToFolder(file)
                         runCatching {
                             val uri = androidx.core.content.FileProvider.getUriForFile(
                                 context, "${context.packageName}.fileprovider", file
@@ -903,6 +1164,10 @@ private fun SaveResultDialog(
                             }
                             context.startActivity(android.content.Intent.createChooser(intent, "Передать результат"))
                         }
+                        if (saved) onMessage("Результат сохранён в папку: $folder и передан")
+                        else if (folder.isBlank()) {
+                            onMessage("Файл передан (рабочая папка не выбрана)")
+                        }
                     }
                     onDismiss()
                 }) { Text("Поделиться", fontSize = 12.sp) }
@@ -911,3 +1176,29 @@ private fun SaveResultDialog(
         }
     )
 }
+
+/**
+ * Двойной тап, который не мешает полю ввода: событие наблюдается в первой фазе
+ * и не поглощается, поэтому курсор и клавиатура работают как обычно.
+ */
+private fun Modifier.onDoubleTapOnly(onDoubleTap: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        var lastPress = 0L
+        while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                val now = System.currentTimeMillis()
+                if (now - lastPress in 1..400) {
+                    lastPress = 0L
+                    onDoubleTap()
+                } else {
+                    lastPress = now
+                }
+            }
+        }
+    }
+}
+
+private val NUM_W = 44.dp
+private val MARK_W = 120.dp
+private val COL_W = 130.dp

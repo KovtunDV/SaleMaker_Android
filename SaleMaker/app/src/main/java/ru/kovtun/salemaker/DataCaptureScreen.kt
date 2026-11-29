@@ -127,6 +127,7 @@ fun DataCaptureScreen(
     var pendingCols by remember { mutableStateOf<Int?>(null) }
     var pendingTitles by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDup by remember { mutableStateOf<List<Boolean>>(emptyList()) }
+    var pendingGroup by remember { mutableStateOf<List<Boolean>>(emptyList()) }
     // rowIndex — индекс строки в DataDraft.rows + 1 (НЕ путать с номером на экране)
     var editCell by remember { mutableStateOf<CellEdit?>(null) }
     var rowMenu by remember { mutableStateOf<RowMenu?>(null) }
@@ -171,31 +172,33 @@ fun DataCaptureScreen(
         }
     }
 
-    /** Применяет имена столбцов и флажки дублей из диалога настроек. */
-    fun applyTitlesAndDup(titles: List<String>, dup: List<Boolean>) {
+    /** Применяет имена столбцов и флажки (дубли, группа) из диалога настроек. */
+    fun applyTitlesAndDup(titles: List<String>, dup: List<Boolean>, group: List<Boolean> = emptyList()) {
         DataDraft.ensure()
         for (c in 0 until DataDraft.cols) {
             DataDraft.colTitles[c] = titles.getOrElse(c) { "" }
             DataDraft.inputDup[c] = dup.getOrElse(c) { false }
+            DataDraft.groupFlags[c] = group.getOrElse(c) { false }
         }
     }
 
     /** «Готово» в настройках: число столбцов, имена и флажки применяются вместе. */
-    fun applySettings(cols: Int, titles: List<String>, dup: List<Boolean>) {
+    fun applySettings(cols: Int, titles: List<String>, dup: List<Boolean>, group: List<Boolean>) {
         if (cols != DataDraft.cols) {
             if (DataDraft.isEmptyData()) {
                 DataDraft.changeCols(cols)
-                applyTitlesAndDup(titles, dup)
+                applyTitlesAndDup(titles, dup, group)
                 resolver.clear()
                 persist()
             } else {
                 // данные есть — сначала спрашиваем подтверждение о переносе
                 pendingTitles = titles
                 pendingDup = dup
+                pendingGroup = group
                 pendingCols = cols
             }
         } else {
-            applyTitlesAndDup(titles, dup)
+            applyTitlesAndDup(titles, dup, group)
             resolver.clear()
             persist()
         }
@@ -279,7 +282,11 @@ fun DataCaptureScreen(
                     ) {
                         NumCell(header = true)
                         for (c in 0 until DataDraft.cols) {
-                            HeaderCell(DataDraft.colTitle(c), CELL_W, dupMark = DataDraft.inputDup.getOrElse(c) { false })
+                            HeaderCell(
+                                DataDraft.colTitle(c) + if (DataDraft.isGroup(c)) " ·г" else "",
+                                CELL_W,
+                                dupMark = DataDraft.inputDup.getOrElse(c) { false }
+                            )
                         }
                         fill.fields.forEach { field ->
                             HeaderCell(field.title, AUTO_W, dupMark = field.dupCheck)
@@ -296,12 +303,15 @@ fun DataCaptureScreen(
                     ) {
                         NumCell(number = "${DataDraft.rows.size + 1}", active = true)
                         for (c in 0 until DataDraft.cols) {
+                            val group = DataDraft.isGroup(c)
                             val v = DataDraft.draft.getOrElse(c) { "" }
                             val isDup = dupInput.getOrNull(c)?.contains(v.trim().uppercase()) == true
                             DraftCell(
                                 value = v,
                                 dup = isDup,
                                 active = c == activeCol,
+                                // у столбца «группа» показываем, что подставится из предыдущей строки
+                                placeholder = if (group && v.isBlank()) DataDraft.lastGroupValue(c) else "",
                                 onFocus = { activeCol = c },
                                 onDoubleTap = {
                                     // как одиночный тап по неактивной (заполненной) ячейке
@@ -590,9 +600,9 @@ fun DataCaptureScreen(
     if (showSettings) {
         SettingsDialog(
             kit = kit,
-            onDone = { cols, titles, dup ->
+            onDone = { cols, titles, dup, group ->
                 showSettings = false
-                applySettings(cols, titles, dup)
+                applySettings(cols, titles, dup, group)
             },
             onCancel = { showSettings = false },
             onChanged = { resolver.clear(); persist() }
@@ -822,7 +832,7 @@ fun DataCaptureScreen(
             confirmButton = {
                 TextButton(onClick = {
                     DataDraft.changeCols(n)
-                    applyTitlesAndDup(pendingTitles, pendingDup)
+                    applyTitlesAndDup(pendingTitles, pendingDup, pendingGroup)
                     pendingCols = null
                     pendingTitles = emptyList()
                     pendingDup = emptyList()
@@ -1002,7 +1012,7 @@ private fun infoLine(): String {
 @Composable
 private fun SettingsDialog(
     kit: KitInfo?,
-    onDone: (Int, List<String>, List<Boolean>) -> Unit,
+    onDone: (Int, List<String>, List<Boolean>, List<Boolean>) -> Unit,
     onCancel: () -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -1024,6 +1034,13 @@ private fun SettingsDialog(
         mutableStateListOf<Boolean>().apply {
             DataDraft.ensure()
             for (i in 0 until DataDraft.MAX_COLS) add(DataDraft.inputDup.getOrElse(i) { false })
+        }
+    }
+    // признак «группа»: значение переносится из предыдущей строки, сканирование столбец пропускает
+    val groupFlags = remember {
+        mutableStateListOf<Boolean>().apply {
+            DataDraft.ensure()
+            for (i in 0 until DataDraft.MAX_COLS) add(DataDraft.groupFlags.getOrElse(i) { false })
         }
     }
     var showSaveTemplate by remember { mutableStateOf(false) }
@@ -1147,6 +1164,23 @@ private fun SettingsDialog(
                     )
                 }
 
+                Text("Столбцы-группы", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Если в конце строки такой столбец пуст, в него переносится значение из предыдущей " +
+                        "заполненной строки. Сканирование и ввод этот столбец пропускают — " +
+                        "значение можно ввести только вручную (тап по ячейке).",
+                    fontSize = 10.sp, color = MUTED
+                )
+                for (c in 0 until selCols) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = groupFlags.getOrElse(c) { false },
+                            onCheckedChange = { v -> if (c < groupFlags.size) groupFlags[c] = v }
+                        )
+                        Text("Столбец ${c + 1}", fontSize = 12.sp)
+                    }
+                }
+
                 Text("Автозаполнение", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Одно правило на таблицу: источник данных, по каким столбцам искать " +
@@ -1243,7 +1277,7 @@ private fun SettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onDone(selCols, titles.toList(), dupFlags.toList()) }) {
+            TextButton(onClick = { onDone(selCols, titles.toList(), dupFlags.toList(), groupFlags.toList()) }) {
                 Text("Готово")
             }
         },
@@ -1294,6 +1328,7 @@ private fun SettingsDialog(
                             cols = selCols,
                             titles = titles.toList(),
                             dup = dupFlags.toList(),
+                            group = groupFlags.toList(),
                             autofill = DataDraft.autofill,
                             sequential = DataDraft.sequential,
                             block = DataDraft.block,
@@ -1719,6 +1754,7 @@ private fun DraftCell(
     value: String,
     dup: Boolean,
     active: Boolean,
+    placeholder: String = "",
     onFocus: () -> Unit,
     onDoubleTap: () -> Unit,
     onValue: (String) -> Unit,
@@ -1755,7 +1791,18 @@ private fun DraftCell(
                 .onFocusChanged { if (it.isFocused) onFocus() }
         )
         if (value.isBlank()) {
-            Text("—", fontSize = 12.sp, color = if (active) Color(0xFF7CFFC4) else Color(0xFF5C6B7F))
+            if (placeholder.isNotBlank()) {
+                // столбец «группа»: показываем значение, которое подставится из прошлой строки
+                Text(
+                    placeholder,
+                    fontSize = 11.sp,
+                    color = Color(0xFF4E6B5C),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Text("—", fontSize = 12.sp, color = if (active) Color(0xFF7CFFC4) else Color(0xFF5C6B7F))
+            }
         }
     }
 }

@@ -102,4 +102,33 @@ object CheckLoader {
 
     /** Индекс колонки → буквы (для подписи в диалоге). */
     fun columnName(index: Int): String = if (index < 0) "" else XlsxReader.columnName(index)
+
+    /**
+     * Таблица из сохранённой записи «Сбора данных» (таблица или загруженный список) —
+     * для пакетной сверки со списком. Текущий черновик не затрагивается.
+     */
+    fun sourceTable(context: Context, entry: DataTables.Entry): CheckRules.Table? {
+        if (entry.kind == DataTables.KIND_LIST) {
+            val list = DataLists.load(context, entry.id) ?: return null
+            return CheckRules.Table(list.columns, list.rows.map { row -> List(list.columns.size) { row.getOrElse(it) { "" } } })
+        }
+        val file = DataTables.modelFile(context, entry.id)
+        if (!file.exists()) return null
+        return runCatching {
+            val o = org.json.JSONObject(file.readText(Charsets.UTF_8))
+            val cols = o.optInt("cols", 1).coerceAtLeast(1)
+            val titlesArr = o.optJSONArray("colTitles")
+            val columns = (0 until cols).map { i ->
+                titlesArr?.optString(i)?.trim()?.ifBlank { null } ?: "Столбец ${i + 1}"
+            }
+            val rowsArr = o.optJSONArray("rows") ?: org.json.JSONArray()
+            val rows = ArrayList<List<String>>()
+            for (i in 0 until rowsArr.length()) {
+                val r = rowsArr.optJSONArray(i) ?: continue
+                if (r.length() == 0) continue
+                rows.add((0 until cols).map { c -> r.optString(c) })
+            }
+            if (rows.isEmpty()) null else CheckRules.Table(columns, rows)
+        }.getOrNull()
+    }
 }

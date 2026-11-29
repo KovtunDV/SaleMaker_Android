@@ -167,8 +167,11 @@ object CheckList {
     var sort: CheckSort = CheckSort.SOURCE
     var sequential: Boolean = true
 
-    /** Значение, пришедшее из сканера; экран забирает его и сбрасывает. */
+    /** Значение, пришедшее из сканера; экран забирает его и сбрасывает (сразу в разбор). */
     var pendingScan: String? = null
+
+    /** Значение из сканера — только подставить в поле ввода (разовый цикл, без поиска). */
+    var pendingField: String? = null
 
     /** Идентификатор сохранённой сессии чекования (файл `check_<id>.json`). */
     var sessionId: String = ""

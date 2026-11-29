@@ -40,6 +40,12 @@ object DataDraft {
     /** Флажок «проверка дублей» для каждого входного столбца. */
     val inputDup = ArrayList<Boolean>()
 
+    /**
+     * Признак «группа» для каждого входного столбца: при завершении строки пустое значение
+     * берётся из предыдущей заполненной строки, а сканирование и ввод этот столбец пропускают.
+     */
+    val groupFlags = ArrayList<Boolean>()
+
     /** Пользовательские названия входных столбцов. */
     val colTitles = ArrayList<String>()
 
@@ -58,6 +64,8 @@ object DataDraft {
         if (cols !in 1..MAX_COLS) cols = cols.coerceIn(1, MAX_COLS)
         while (inputDup.size < cols) inputDup.add(false)
         while (inputDup.size > cols) inputDup.removeAt(inputDup.size - 1)
+        while (groupFlags.size < cols) groupFlags.add(false)
+        while (groupFlags.size > cols) groupFlags.removeAt(groupFlags.size - 1)
         while (colTitles.size < cols) colTitles.add("Столбец ${colTitles.size + 1}")
         while (colTitles.size > cols) colTitles.removeAt(colTitles.size - 1)
         while (draft.size < cols) draft.add("")
@@ -67,6 +75,31 @@ object DataDraft {
             while (r.size > cols) r.removeAt(r.size - 1)
         }
         if (autofill.srcCol !in 0 until cols) autofill.srcCol = 0
+    }
+
+    /** Столбец помечен как «группа» — сканирование и ввод его пропускают. */
+    fun isGroup(col: Int): Boolean {
+        ensure()
+        return groupFlags.getOrElse(col) { false }
+    }
+
+    /** Столбцы, которые заполняются только вручную (группа). */
+    fun groupColumns(): List<Int> = (0 until cols).filter { isGroup(it) }
+
+    /**
+     * Заполненность строки ввода: столбцы «группа» заполнять не обязательно —
+     * при переносе в таблицу в них подставится значение предыдущей строки.
+     */
+    fun draftFilled(): Boolean {
+        ensure()
+        return (0 until cols).all { c -> isGroup(c) || draft[c].isNotBlank() }
+    }
+
+    /** Последнее заполненное значение столбца из уже введённых строк. */
+    fun lastGroupValue(col: Int): String {
+        ensure()
+        rows.forEach { row -> row.getOrElse(col) { "" }.takeIf { it.isNotBlank() }?.let { return it } }
+        return ""
     }
 
     /** Название входного столбца (по умолчанию «Столбец N»). */
@@ -114,13 +147,21 @@ object DataDraft {
 
     /**
      * Переносит строку ввода в таблицу и создаёт новую пустую строку ввода.
+     * Пустые столбцы «группа» получают значение из предыдущей заполненной строки.
      * @param force true — переносить даже частично заполненную строку
      * @return true, если строка была перенесена
      */
     fun commitDraft(force: Boolean = false): Boolean {
         ensure()
         if (draft.all { it.isBlank() }) return false
-        if (!force && draft.any { it.isBlank() }) return false
+        if (!force && !draftFilled()) return false
+        // группа: перенос значения из предыдущей заполненной строки
+        for (c in 0 until cols) {
+            if (isGroup(c) && draft[c].isBlank()) {
+                val previous = lastGroupValue(c)
+                if (previous.isNotBlank()) draft[c] = previous
+            }
+        }
         rows.add(0, ArrayList(draft))
         for (i in draft.indices) draft[i] = ""
         updatedAt = System.currentTimeMillis()
@@ -170,6 +211,7 @@ object DataDraft {
         block = 0
         scansDone = 0
         inputDup.clear()
+        groupFlags.clear()
         colTitles.clear()
         autofill = AutoFill()
         rows.clear()
@@ -217,12 +259,13 @@ object DataDraft {
         updatedAt = System.currentTimeMillis()
     }
 
-    /** Следующая ячейка строки ввода для последовательного сканирования. */
+    /** Следующая ячейка строки ввода для последовательного сканирования (без столбцов «группа»). */
     fun nextDraftCell(afterCol: Int): Int {
         ensure()
-        for (c in (afterCol + 1) until cols) if (draft[c].isBlank()) return c
-        for (c in 0 until cols) if (draft[c].isBlank()) return c
-        return 0
+        for (c in (afterCol + 1) until cols) if (!isGroup(c) && draft[c].isBlank()) return c
+        for (c in 0 until cols) if (!isGroup(c) && draft[c].isBlank()) return c
+        // все обычные столбцы заполнены — оставляем первый обычный
+        return (0 until cols).firstOrNull { !isGroup(it) } ?: 0
     }
 
     /** Первая незаполненная ячейка строки ввода. */
@@ -263,6 +306,7 @@ object DataDraft {
             put("block", block)
             put("updated", if (updatedAt > 0) updatedAt else System.currentTimeMillis())
             put("inputDup", JSONArray(inputDup))
+            put("group", JSONArray(groupFlags))
             put("colTitles", JSONArray(colTitles))
             put("autofill", autofill.toJson())
             put("rows", rowsArr)
@@ -278,10 +322,13 @@ object DataDraft {
         block = o.optInt("block", 0).coerceAtLeast(0)
         updatedAt = o.optLong("updated", 0)
 
-        inputDup.clear(); colTitles.clear(); rows.clear(); draft.clear()
+        inputDup.clear(); groupFlags.clear(); colTitles.clear(); rows.clear(); draft.clear()
 
         val dup = o.optJSONArray("inputDup") ?: JSONArray()
         for (i in 0 until dup.length()) inputDup.add(dup.optBoolean(i))
+
+        val group = o.optJSONArray("group") ?: JSONArray()
+        for (i in 0 until group.length()) groupFlags.add(group.optBoolean(i))
 
         val titles = o.optJSONArray("colTitles") ?: JSONArray()
         for (i in 0 until titles.length()) colTitles.add(titles.optString(i))

@@ -197,8 +197,18 @@ object Util {
     /** Настройка звуков при чековании списка (по умолчанию включены). */
     const val KEY_CHECK_SOUND = "check_sound"
 
+    /**
+     * Настройка «показывать найденную запись на подтверждение ввода»:
+     * `"1"` — спрашивать перед записью, `"0"` — применять сразу со звуком.
+     */
+    const val KEY_CHECK_CONFIRM = "check_confirm"
+
     fun checkSoundEnabled(context: Context): Boolean =
         (settings(context)[KEY_CHECK_SOUND] ?: "1") != "0"
+
+    /** По умолчанию результат показывается на подтверждение. */
+    fun checkConfirm(context: Context): Boolean =
+        (settings(context)[KEY_CHECK_CONFIRM] ?: "1") != "0"
 
     /** Вид сигнала: успешная запись, нет совпадений, дублирование. */
     enum class CheckSound { SUCCESS, FAIL, DUPLICATE }

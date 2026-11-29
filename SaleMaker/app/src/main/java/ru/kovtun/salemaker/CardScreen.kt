@@ -117,6 +117,13 @@ fun CardScreen(
     var templateConfirm by remember { mutableStateOf<ru.kovtun.salemaker.data.Store.ModelTemplate?>(null) }
     var templateName by remember { mutableStateOf("") }
     var savedWarnings by remember { mutableStateOf<List<String>?>(null) }
+    // снимок последнего сохранённого состояния (карты копируются, иначе изменения фото не видны)
+    fun snapshotOf(r: Record) = r.copy(
+        checklist = LinkedHashMap(r.checklist),
+        photos = LinkedHashMap(r.photos),
+    )
+    var savedSnapshot by remember { mutableStateOf(snapshotOf(rec)) }
+    var showUnsaved by remember { mutableStateOf(false) }
     var templateNotice by remember { mutableStateOf<String?>(null) }
     var cameraFacing by remember {
         mutableStateOf(Util.settings(context)["photo_camera_facing"]?.toIntOrNull() ?: 0)  // 0 — основная
@@ -309,10 +316,42 @@ fun CardScreen(
     val checklist = config?.checklistFor(rec.type)
     val _tick = tick  // подписка на изменения чек-листа и фото
 
+    /** Сохранение карточки. [thenLeave] — выйти после сохранения (неполноту показываем предупреждением). */
+    fun doSave(thenLeave: Boolean) {
+        val regId = rec.registry.ifBlank { registry?.id.orEmpty() }
+        val dup = if (rec.serial.isNotBlank() && regId.isNotBlank())
+            store.findBySerial(regId, rec.serial) else null
+        if (dup != null && dup.id != rec.id) {
+            errors = listOf("Номер ${rec.serial} уже есть в реестре (${dup.type}) — дубль не сохраняется")
+            showUnsaved = false
+            return
+        }
+        // сохраняем как есть, проверка заполненности — уже после сохранения
+        rec = rec.copy(updatedAt = System.currentTimeMillis())
+        store.saveRecord(rec)
+        store.log("record", "Сохранена запись ${rec.serial}")
+        errors = emptyList()
+        savedSnapshot = snapshotOf(rec)
+        val chain = Completeness.chainRequired(Completeness.chainMode(context), config, rec.type)
+        val missing = validate(rec, config, checklist, chain)
+        if (thenLeave) {
+            if (missing.isEmpty()) onBack() else savedWarnings = missing
+        } else if (missing.isNotEmpty()) {
+            savedWarnings = missing
+        }
+    }
+
+    /** Выход с проверкой несохранённых изменений. */
+    fun attemptLeave() {
+        if (rec != savedSnapshot) showUnsaved = true else onBack()
+    }
+
+    androidx.activity.compose.BackHandler { attemptLeave() }
+
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(if (recordId == null) "Новая запись" else "Запись") },
-            navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } }
+            navigationIcon = { TextButton(onClick = { attemptLeave() }) { Text("Назад") } }
         )
     }) { pad ->
         Column(
@@ -553,23 +592,7 @@ fun CardScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = {
-                        val regId = rec.registry.ifBlank { registry?.id.orEmpty() }
-                        val dup = if (rec.serial.isNotBlank() && regId.isNotBlank())
-                            store.findBySerial(regId, rec.serial) else null
-                        if (dup != null && dup.id != rec.id) {
-                            errors = listOf("Номер ${rec.serial} уже есть в реестре (${dup.type}) — дубль не сохраняется")
-                            return@Button
-                        }
-                        // сохраняем как есть, проверка заполненности — уже после сохранения
-                        rec = rec.copy(updatedAt = System.currentTimeMillis())
-                        store.saveRecord(rec)
-                        store.log("record", "Сохранена запись ${rec.serial}")
-                        errors = emptyList()
-                        val chain = Completeness.chainRequired(Completeness.chainMode(context), config, rec.type)
-                        val missing = validate(rec, config, checklist, chain)
-                        if (missing.isEmpty()) onBack() else savedWarnings = missing
-                    },
+                    onClick = { doSave(thenLeave = true) },
                     modifier = Modifier.weight(1f)
                 ) { Text("Сохранить") }
 
@@ -581,6 +604,35 @@ fun CardScreen(
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    // изменения не сохранены — спрашиваем перед выходом
+    if (showUnsaved) {
+        AlertDialog(
+            onDismissRequest = { showUnsaved = false },
+            title = { Text("Изменения не сохранены", fontSize = 16.sp) },
+            text = {
+                Text(
+                    "В запись внесены изменения. Сохранить их перед выходом?",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUnsaved = false
+                    doSave(thenLeave = true)
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showUnsaved = false }) { Text("Отмена", fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        showUnsaved = false
+                        onBack()
+                    }) { Text("Выйти без сохранения", color = Color(0xFFFF8A95), fontSize = 12.sp) }
+                }
+            }
+        )
     }
 
     if (showTypePicker) {

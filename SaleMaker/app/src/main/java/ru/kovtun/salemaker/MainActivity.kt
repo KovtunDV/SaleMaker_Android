@@ -380,6 +380,10 @@ fun SaleMakerApp() {
                 scanEpoch++
                 screen = Screen.Scan
             },
+            onContinueScan = { row, col ->
+                // после плашки найденных данных: строка в таблицу и снова в сканер
+                finishCellAccept(ScanTarget.DataCell(row, col, DataDraft.sequential))
+            },
             onOpenList = { screen = Screen.DataList(it) },
         )
 

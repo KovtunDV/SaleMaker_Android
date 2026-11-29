@@ -103,6 +103,24 @@ class AutoFillCleanTest {
     }
 
     @Test
+    fun `флажки окна правки переопределяют режим поиска`() {
+        val fill = AutoFill(
+            exact = false,
+            searchColumns = listOf("serial"),
+            fields = listOf(AutoField("serial", "Серийный номер")),
+        )
+        // включили «Жёсткий» и сменили столбцы поиска — правило для поиска меняется
+        val hard = fill.withSearch(true, listOf("pp", "serial"))
+        assertTrue(hard.exact)
+        assertEquals(listOf("pp", "serial"), hard.searchColumns)
+
+        // пустой набор столбцов не ломает правило
+        val soft = fill.withSearch(false, emptyList())
+        assertTrue(!soft.exact)
+        assertEquals(listOf("serial"), soft.searchColumns)
+    }
+
+    @Test
     fun `настройка просмотра сохраняется в json`() {
         assertTrue(AutoFill.fromJson(AutoFill(review = true).toJson()).review)
         assertTrue(!AutoFill.fromJson(AutoFill(review = false).toJson()).review)

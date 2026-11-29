@@ -71,6 +71,13 @@ data class AutoFill(
      */
     fun needsReview(found: Int): Boolean = found > 1 || (review && found > 0)
 
+    /**
+     * Правило с переопределённым режимом поиска и столбцами — так флажки в окне правки ячейки
+     * («Жёсткий», выбранные столбцы) действуют и на автозаполнение, а не только на справочник.
+     */
+    fun withSearch(exactOverride: Boolean, columns: List<String>): AutoFill =
+        copy(exact = exactOverride, searchColumns = columns.ifEmpty { searchColumns })
+
     fun isTableSource(): Boolean = source == SOURCE_TABLE
 
     /** Короткое описание источника для карточки настройки. */

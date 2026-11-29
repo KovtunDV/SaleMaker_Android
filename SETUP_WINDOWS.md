@@ -77,9 +77,9 @@ cd SaleMaker
 | `apksigner verify` | OK; v1 = false, **v2 = true, v3 = true** |
 | Сертификат | `CN=Webhook Buttons`, SHA-256 `34:95:CC:21:…:70:82` — совпадает с документом |
 | `aapt2 dump badging` | `ru.kovtun.salemaker`, minSdk 26, targetSdk 35 — совпадает с `apk\SaleMakerAPK-1.21.0-arm64.apk`, собранным на старом ПК (проверялось на 1.21.0: versionCode 43, versionName 1.21.0) |
-| Артефакт (актуальный) | `SaleMakerAPK-1.37.0.apk`, 56,67 МБ, versionCode 73, arm64-v8a + armeabi-v7a, SHA-256 `74BC6E291E22136734DA7A067644AC8D080AAD1DC9546B0AB7E769611A53E993` |
-| Сборка под эмулятор | `SaleMakerAPK-1.37.0-x86_64-emulator.apk`, 42,99 МБ, native-code `x86_64`, SHA-256 `FE57F2D55C371AD0F1BAF1608C24179C9B891233E62EA9AF0ECCAD2FBF0143C8` |
-| JVM-тесты (таблица, конфиг, поиск, полнота, автостолбцы, приёмка пакета) | `gradlew testDebugUnitTest` — 162 теста, 0 падений |
+| Артефакт (актуальный) | `SaleMakerAPK-1.37.1.apk`, 56,67 МБ, versionCode 74, arm64-v8a + armeabi-v7a, SHA-256 `1302EA4C6AE078588BC0489436BE52DA15495A943EBD61EA4AAAE54E2A767F7F` |
+| Сборка под эмулятор | `SaleMakerAPK-1.37.1-x86_64-emulator.apk`, 42,99 МБ, native-code `x86_64`, SHA-256 `95E822BC957124FF16CE9AD9804C8D3A72F1CEF9EF781532167B89A6297A0951` |
+| JVM-тесты (таблица, конфиг, поиск, полнота, автостолбцы, приёмка пакета) | `gradlew testDebugUnitTest` — 163 теста, 0 падений |
 
 Вывод: перенос корректен, исходники компилируются, ключ подписи рабочий, артефакт эквивалентен
 выпущенному ранее.

@@ -455,11 +455,19 @@ fun DataCaptureScreen(
         }
         var pickedRow by remember(cell.rowIndex, col) { mutableStateOf<Map<String, String>?>(null) }
 
+        // правило поиска с учётом флажков диалога: «Жёсткий» и выбранные столбцы
+        // действуют и для автозаполнения (иначе переключатель ни на что не влиял)
+        fun effectiveFill(): AutoFill =
+            autoFill.withSearch(searchMode == Util.SEARCH_HARD, activeCols)
+
         fun preview(value: String): List<Pair<String, String>> {
             val v = value.trim()
             if (v.isEmpty() || kit == null) return emptyList()
             if (autoApplies) {
-                return autoFill.fields.map { f -> f.title to resolver.value(context, autoFill, f, v) }
+                val fill = effectiveFill()
+                val row = runCatching { resolver.matches(context, fill, v) }
+                    .getOrDefault(emptyList()).firstOrNull() ?: return emptyList()
+                return autoFill.fields.map { f -> f.title to row[f.key].orEmpty() }
             }
             val row = runCatching {
                 store.findReferenceMulti(kit.id, v, activeCols, exactOnly = searchMode == Util.SEARCH_HARD)
@@ -481,11 +489,31 @@ fun DataCaptureScreen(
                         SearchColumnsRow(
                             active = activeCols,
                             modifier = Modifier.weight(1f),
-                            onToggle = { key -> activeCols = Util.toggleSearchColumn(context, key) }
+                            onToggle = { key ->
+                                activeCols = Util.toggleSearchColumn(context, key)
+                                // для столбца автозаполнения те же столбцы поиска пишем в правило
+                                if (autoApplies && activeCols.isNotEmpty()) {
+                                    DataDraft.autofill.searchColumns = activeCols
+                                    DataDraft.save(context)
+                                }
+                                searchDone = false
+                                found = emptyList()
+                                foundRows = emptyList()
+                                pickedRow = null
+                            }
                         )
                         SearchModeCheckbox(searchMode, onMode = { mode ->
                             searchMode = mode
                             Util.setSearchMode(context, mode)
+                            if (autoApplies) {
+                                DataDraft.autofill.exact = mode == Util.SEARCH_HARD
+                                DataDraft.save(context)
+                            }
+                            // новый режим — прежние результаты недействительны
+                            searchDone = false
+                            found = emptyList()
+                            foundRows = emptyList()
+                            pickedRow = null
                         })
                     }
                     OutlinedTextField(
@@ -513,9 +541,9 @@ fun DataCaptureScreen(
                                 resolver.clear()
                                 DataDraft.save(context)
                                 val rows = if (autoApplies) {
-                                    resolver.matches(context, autoFill, editText).also { list ->
+                                    resolver.matches(context, effectiveFill(), editText).also { list ->
                                         // единственное совпадение применяем сразу
-                                        if (list.size == 1) resolver.pick(list.first(), editText)
+                                        if (list.size == 1) resolver.pick(list.first(), editText.trim())
                                     }
                                 } else emptyList()
                                 foundRows = rows
@@ -553,7 +581,7 @@ fun DataCaptureScreen(
                                         ),
                                         border = if (chosen) androidx.compose.foundation.BorderStroke(1.dp, OK) else null,
                                         modifier = Modifier.fillMaxWidth().clickable {
-                                            resolver.pick(row, editText)
+                                            resolver.pick(row, editText.trim())
                                             pickedRow = row
                                             found = preview(editText)
                                             tick++

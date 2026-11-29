@@ -479,6 +479,28 @@ fun DataCaptureScreen(
             )
         }
 
+        // полное значение из найденной записи по столбцам поиска: выбранную строку
+        // подставляем в поле целиком, а не оставляем введённый фрагмент
+        fun fullMatchValue(row: Map<String, String>, typed: String): String {
+            val cols = if (autoApplies) effectiveFill().searchColumns else activeCols
+            val v = typed.trim()
+            val candidates = cols.mapNotNull { key -> row[key]?.takeIf { it.isNotBlank() } }
+            val byText = candidates.firstOrNull { it.equals(v, ignoreCase = true) }
+                ?: candidates.firstOrNull { it.contains(v, ignoreCase = true) }
+            return byText ?: candidates.firstOrNull()
+                ?: row.values.firstOrNull { it.isNotBlank() }.orEmpty()
+        }
+
+        fun chooseRow(row: Map<String, String>) {
+            val full = fullMatchValue(row, editText)
+            if (full.isNotBlank()) editText = full
+            resolver.pick(row, editText.trim())
+            pickedRow = row
+            found = preview(editText)
+            tick++
+        }
+
+
         AlertDialog(
             onDismissRequest = { editCell = null },
             title = { Text("Строка ${cell.display} · столбец ${col + 1}") },
@@ -580,12 +602,7 @@ fun DataCaptureScreen(
                                             containerColor = if (chosen) Color(0xFF16334A) else Color(0xFF121A26)
                                         ),
                                         border = if (chosen) androidx.compose.foundation.BorderStroke(1.dp, OK) else null,
-                                        modifier = Modifier.fillMaxWidth().clickable {
-                                            resolver.pick(row, editText.trim())
-                                            pickedRow = row
-                                            found = preview(editText)
-                                            tick++
-                                        }
+                                        modifier = Modifier.fillMaxWidth().clickable { chooseRow(row) }
                                     ) {
                                         Column(Modifier.padding(8.dp)) {
                                             val head = autoFill.searchColumns.firstOrNull()?.let { row[it] }

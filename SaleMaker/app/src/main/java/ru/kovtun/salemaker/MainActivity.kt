@@ -443,9 +443,6 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val store = remember { Store(context) }
-    val scope = rememberCoroutineScope()
-    var progress by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
     var showNewRegistry by remember { mutableStateOf(false) }
     var registryName by remember { mutableStateOf("") }
     Scaffold(topBar = {
@@ -463,42 +460,19 @@ fun HomeScreen(
             Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ModeCard(
-                title = if (kit == null) "Комплект не импортирован" else "Комплект АПК",
-                status = if (kit == null) {
-                    "Приём пакетов — в «Настройках» → вкладка «Приём пакетов»."
+            // приём пакетов — в настройках; на главном экране только короткое напоминание
+            Text(
+                if (kit == null) {
+                    "Комплект не импортирован · приём справочников — в «Настройках» → «Приём пакетов»"
                 } else {
-                    listOfNotNull(
-                        kit.packageLabel.ifBlank { null },
-                        "Справочник: " + if (kit.refEmpty) "${kit.refColumns.size} колонок (без строк)"
-                        else Util.pluralRows(kit.refRows),
-                        "Город: ${kit.city}",
-                        "Комплект: ${kit.kitId}",
-                        kit.dictionaryVersion.ifBlank { null }?.let { "Версия справочника: $it" },
-                        "Принят: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru")).format(Date(kit.importedAt)),
-                    ).joinToString("\n")
+                    "Комплект: ${kit.city} · " +
+                        (if (kit.refEmpty) "справочник пуст" else Util.pluralRows(kit.refRows)) +
+                        " · приём справочников — в «Настройках»"
                 },
-            ) {
-                OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) {
-                    Text("Приём пакетов — в настройках")
-                }
-            }
+                fontSize = 11.sp, color = Color(0xFF8FA6C4),
+                modifier = Modifier.fillMaxWidth().clickable { onSettings() }
+            )
 
-            if (progress != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(progress!!, fontSize = 13.sp)
-                }
-            }
-
-            error?.let {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A1520))) {
-                    Text(it, Modifier.padding(12.dp), color = Color(0xFFFF9AA8), fontSize = 13.sp)
-                }
-            }
-
-            
 
             // ---- режимы работы: одинаковые плашки ----
 

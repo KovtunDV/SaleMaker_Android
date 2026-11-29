@@ -118,6 +118,8 @@ fun DataCaptureScreen(
     kit: KitInfo?,
     onBack: () -> Unit,
     onScanCell: (row: Int, col: Int, sequential: Boolean) -> Unit,
+    /** Продолжить после принятого значения: перенести строку в таблицу и вернуться в сканер. */
+    onContinueScan: (row: Int, col: Int) -> Unit = { _, _ -> },
     onOpenList: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -446,9 +448,18 @@ fun DataCaptureScreen(
         val autoApplies = autoFill.enabled && autoFill.srcCol == col
         var searchDone by remember(cell.rowIndex, col) { mutableStateOf(false) }
         var found by remember(cell.rowIndex, col) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-        var searchMode by remember(cell.rowIndex, col) { mutableStateOf(Util.searchMode(context)) }
-        // столбцы поиска — те же, что в настройках приложения и на остальных экранах
-        var activeCols by remember(cell.rowIndex, col) { mutableStateOf(Util.activeSearchColumns(context)) }
+        // для столбца-источника автозаполнения берём режим и столбцы поиска из правила:
+        // иначе окно искало по другим столбцам и не находило то, что находит сканирование
+        var searchMode by remember(cell.rowIndex, col) {
+            mutableStateOf(
+                if (autoApplies) (if (autoFill.exact) Util.SEARCH_HARD else Util.SEARCH_SOFT)
+                else Util.searchMode(context)
+            )
+        }
+        // столбцы поиска — те же, что в настройках приложения; для автозаполнения — из правила
+        var activeCols by remember(cell.rowIndex, col) {
+            mutableStateOf(if (autoApplies) autoFill.searchColumns else Util.activeSearchColumns(context))
+        }
         // найденные записи: если их несколько — пользователь выбирает нужную
         var foundRows by remember(cell.rowIndex, col) {
             mutableStateOf<List<Map<String, String>>>(emptyList())
@@ -690,14 +701,21 @@ fun DataCaptureScreen(
         val col = pending.second
         val value = pending.third
         val fill = DataDraft.autofill
-        if (!fill.enabled) return@LaunchedEffect
-        val found = runCatching { resolver.matches(context, fill, value) }.getOrDefault(emptyList())
-        if (found.isEmpty()) return@LaunchedEffect
+        val found = if (fill.enabled) {
+            runCatching { resolver.matches(context, fill, value) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        if (found.isEmpty()) {
+            // подставлять нечего — значение остаётся в ячейке, сканирование продолжается
+            onContinueScan(row, col)
+            return@LaunchedEffect
+        }
         if (!fill.needsReview(found.size)) {
             // одна запись и просмотр выключен — подставляем сразу и продолжаем сканирование
             resolver.pick(found.first(), value)
             persist()
-            onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+            onContinueScan(row, col)
             return@LaunchedEffect
         }
         autoReview = AutoReview(row = row, col = col, value = value, rows = found)
@@ -758,8 +776,8 @@ fun DataCaptureScreen(
                     chosen?.let { resolver.pick(it, review.value) }
                     autoReview = null
                     persist()
-                    // возвращаемся в окно сканирования на следующую ячейку
-                    onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+                    // как обычная приёмка: строка уходит в таблицу, сканер открывается на новой
+                    onContinueScan(review.row, review.col)
                 }) { Text("Подставить") }
             },
             dismissButton = {
@@ -776,7 +794,7 @@ fun DataCaptureScreen(
                         resolver.clear()
                         autoReview = null
                         persist()
-                        onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+                        onContinueScan(review.row, review.col)
                     }) { Text("Без подстановки", fontSize = 12.sp) }
                 }
             }

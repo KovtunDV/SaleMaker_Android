@@ -169,24 +169,8 @@ fun SaleMakerApp() {
     }
 
     // результат сканирования в ячейку таблицы «Сбор данных»
-    fun acceptDataCell(target: ScanTarget.DataCell, value: String) {
-        DataDraft.setCell(target.row, target.col, value.trim())
-
-        // значение попало в столбец-источник автозаполнения: если нашлись данные —
-        // показываем плашку просмотра (всегда при нескольких совпадениях, иначе по настройке)
-        val fill = DataDraft.autofill
-        if (fill.enabled && fill.srcCol == target.col) {
-            val found = runCatching {
-                RefAutofill(store, kit?.id).matches(context, fill, value)
-            }.getOrDefault(emptyList())
-            if (fill.needsReview(found.size)) {
-                DataDraft.pendingScanCell = Triple(target.row, target.col, value.trim())
-                DataDraft.save(context)
-                screen = Screen.DataCapture
-                return
-            }
-        }
-
+    /** Продолжение после принятой ячейки: перенос строки в таблицу и возврат в сканер. */
+    fun finishCellAccept(target: ScanTarget.DataCell) {
         if (target.sequential && target.row == 0) {
             // заполненная строка уходит в таблицу, сверху появляется новая пустая
             DataDraft.commitDraft(false)
@@ -209,6 +193,28 @@ fun SaleMakerApp() {
             screen = Screen.DataCapture
         }
     }
+
+    fun acceptDataCell(target: ScanTarget.DataCell, value: String) {
+        DataDraft.setCell(target.row, target.col, value.trim())
+
+        // значение попало в столбец-источник автозаполнения: если нашлись данные —
+        // показываем плашку просмотра (всегда при нескольких совпадениях, иначе по настройке)
+        val fill = DataDraft.autofill
+        if (fill.enabled && fill.srcCol == target.col) {
+            val found = runCatching {
+                RefAutofill(store, kit?.id).matches(context, fill, value)
+            }.getOrDefault(emptyList())
+            if (fill.needsReview(found.size)) {
+                DataDraft.pendingScanCell = Triple(target.row, target.col, value.trim())
+                DataDraft.save(context)
+                screen = Screen.DataCapture
+                return
+            }
+        }
+
+        finishCellAccept(target)
+    }
+
 
     when (val s = screen) {
         Screen.Home -> HomeScreen(

@@ -207,8 +207,11 @@ fun DataCaptureScreen(
     val t = tick
     DataDraft.ensure()
 
+    // дубли считаются только для столбцов с включённым флажком «Проверка дублей»
     val dupInput = remember(t) {
-        (0 until DataDraft.cols).map { c -> DataDraft.duplicates(c) }
+        (0 until DataDraft.cols).map { c ->
+            DataDraft.duplicatesChecked(c)
+        }
     }
     // одно правило автозаполнения на таблицу: значения его столбцов и проверка дублей
     val fill = DataDraft.autofill
@@ -986,11 +989,28 @@ fun DataCaptureScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    // файл сначала сохраняется в рабочий каталог, затем передаётся
+                    val folderNameNow = DataTables.folderLabel(context)
+                    val saved = if (folderNameNow.isNotBlank()) {
+                        runCatching {
+                            DataTables.exportToFolder(
+                                context, resolver, format,
+                                Util.settings(context)["work_dir_uri"].orEmpty().ifBlank { null }
+                            )
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
                     val ok = runCatching {
                         DataTables.exportAndShare(context, resolver, format)
                         true
                     }.getOrDefault(false)
-                    if (!ok) message = "Не удалось подготовить файл"
+                    message = when {
+                        !ok -> "Не удалось подготовить файл"
+                        saved -> "Файл сохранён в папку: $folderNameNow и передан"
+                        folderNameNow.isBlank() -> "Файл передан (рабочий каталог не выбран)"
+                        else -> "Файл передан, но в каталог записать не удалось"
+                    }
                     showExport = false
                 }) { Text("Поделиться") }
             },

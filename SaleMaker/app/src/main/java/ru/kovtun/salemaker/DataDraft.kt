@@ -287,8 +287,14 @@ object DataDraft {
         return seen.filterValues { it > 1 }.keys
     }
 
+    /** Дубли столбца с учётом флажка «Проверка дублей»: выключен — подсветки нет. */
+    fun duplicatesChecked(col: Int): Set<String> {
+        ensure()
+        return if (!inputDup.getOrElse(col) { false }) emptySet() else duplicates(col)
+    }
+
     fun isDuplicate(col: Int, value: String): Boolean =
-        norm(value).isNotEmpty() && duplicates(col).contains(norm(value))
+        norm(value).isNotEmpty() && duplicatesChecked(col).contains(norm(value))
 
     // ------------------------------------------------------------------ хранение
 

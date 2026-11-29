@@ -89,6 +89,8 @@ class DataDraftTest {
         val dups = DataDraft.duplicates(0)
         assertTrue(dups.contains("X"))
         assertFalse(dups.contains("Y"))
+        // подсветка включается только при взведённом флажке «Проверка дублей»
+        DataDraft.inputDup[0] = true
         assertTrue(DataDraft.isDuplicate(0, " x "))
     }
 

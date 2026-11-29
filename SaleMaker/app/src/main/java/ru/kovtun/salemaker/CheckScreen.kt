@@ -288,36 +288,34 @@ fun CheckScreen(
                 Text(it, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 11.sp, color = CHECK_ERR)
             }
 
-            // три кнопки в одну линию: порядок строк (только значок), сверка со списком, сохранение
+            // две кнопки в одну линию: сверка со списком и сохранение (порядок строк — тап по заголовку)
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    OutlinedButton(onClick = { sortMenu = true }) {
-                        Text("▾", fontSize = 16.sp)
-                    }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        CheckSort.values().forEach { mode ->
-                            DropdownMenuItem(
-                                text = { Text(mode.label, fontSize = 12.sp) },
-                                onClick = {
-                                    sortMenu = false
-                                    CheckList.sort = mode
-                                    CheckList.save(context)
-                                    tick++
-                                }
-                            )
-                        }
-                    }
-                }
                 OutlinedButton(
                     onClick = { showMatch = true },
                     modifier = Modifier.weight(1f)
                 ) { Text("Сверка со списком", fontSize = 11.sp) }
                 Button(onClick = { showSave = true }, modifier = Modifier.weight(1f)) {
                     Text("Сохранить", fontSize = 11.sp)
+                }
+            }
+            // список порядка строк открывается по тапу на заголовок таблицы
+            Box {
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    CheckSort.values().forEach { mode ->
+                        DropdownMenuItem(
+                            text = { Text(mode.label, fontSize = 12.sp) },
+                            onClick = {
+                                sortMenu = false
+                                CheckList.sort = mode
+                                CheckList.save(context)
+                                tick++
+                            }
+                        )
+                    }
                 }
             }
 
@@ -340,7 +338,7 @@ fun CheckScreen(
                 }
             }
             Text(
-                "Таблица листается вбок; тап по заголовку — порядок строк; зелёные строки — сверенные.",
+                "Тап заголовка — сортировка, зелёные — сверенные.",
                 Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 10.sp, color = CHECK_MUTED
             )
             if (rows.isEmpty()) {

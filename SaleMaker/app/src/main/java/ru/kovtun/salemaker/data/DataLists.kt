@@ -11,7 +11,7 @@ import java.util.UUID
  *
  * Такой список:
  * - сохраняется в «Сбор данных» отдельной таблицей произвольной ширины (84 колонки — норма);
- * - дублируется в рабочую папку (`<Имя>.csv` и `<Имя>.json`), поэтому его можно открыть
+ * - дублируется в рабочую папку как `<Имя>.csv` (модель `<Имя>.json` остаётся в приложении), поэтому его можно открыть
  *   в Excel и указать как источник таблицы в правилах автоподстановки («использовать как справочник»);
  * - открывается на дополнение: можно добавлять строки и править значения.
  */
@@ -112,13 +112,10 @@ object DataLists {
         val folder = DataTables.folderLabel(context)
         if (folder.isNotEmpty()) {
             val safe = DataTables.sanitize(model.name)
-            val csvOk = DataTables.writeFileToFolder(
+            // в рабочую папку — только данные (CSV); JSON-модель остаётся во внутренней памяти
+            inFolder = DataTables.writeFileToFolder(
                 context, "$safe.csv", "text/csv", model.csvText().toByteArray(Charsets.UTF_8)
             )
-            val jsonOk = DataTables.writeFileToFolder(
-                context, "$safe.json", "application/json", model.toJson().toString().toByteArray(Charsets.UTF_8)
-            )
-            inFolder = csvOk && jsonOk
         }
         DataTables.putEntry(
             context,

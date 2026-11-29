@@ -18,8 +18,8 @@ import java.util.UUID
  * Именованные таблицы «Сбора данных»: сохранение, список, открытие на дополнение.
  *
  * Таблица всегда пишется во внутреннюю память приложения (`files/data_tables/<id>.json`),
- * а если в настройках выбрана папка хранения — дублируется туда как `<Имя>.csv` (данные)
- * и `<Имя>.json` (полная модель: столбцы, автоподстановка, флажки дублей).
+ * а если в настройках выбрана папка хранения — дублируется туда **только как `<Имя>.csv`**
+ * (данные). Модель настроек (`<Имя>.json`) остаётся в рабочей области приложения.
  *
  * В одном списке лежат два вида таблиц:
  * - [KIND_DRAFT] — таблица, набранная в «Сборе данных» (до 3 входных столбцов + автозаполнение);
@@ -241,11 +241,8 @@ object DataTables {
         val folder = folderLabel(context)
         var inFolder = false
         if (folder.isNotEmpty()) {
-            val csvOk = writeToFolder(context, "$safe.csv", "text/csv", csv.toByteArray(Charsets.UTF_8))
-            val jsonOk = writeToFolder(
-                context, "$safe.json", "application/json", model.toString().toByteArray(Charsets.UTF_8)
-            )
-            inFolder = csvOk && jsonOk
+            // в рабочую папку — только данные (CSV); JSON-модель остаётся во внутренней памяти
+            inFolder = writeToFolder(context, "$safe.csv", "text/csv", csv.toByteArray(Charsets.UTF_8))
         }
 
         val entries = list(context).filter { it.id != id }.toMutableList()

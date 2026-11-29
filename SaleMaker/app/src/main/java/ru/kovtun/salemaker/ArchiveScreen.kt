@@ -325,8 +325,15 @@ private fun shareFile(context: android.content.Context, file: File) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(store: Store, kit: KitInfo?, onBack: () -> Unit) {
+fun SettingsScreen(
+    store: Store,
+    kit: KitInfo?,
+    onBack: () -> Unit,
+    onImported: (KitInfo?) -> Unit = {},
+) {
     var tab by remember { mutableStateOf(0) }
+    // комплект обновляется после приёма пакета на вкладке «Приём пакетов»
+    var currentKit by remember(kit?.id, kit?.importedAt) { mutableStateOf(kit) }
 
     Scaffold(topBar = {
         Column {
@@ -334,7 +341,7 @@ fun SettingsScreen(store: Store, kit: KitInfo?, onBack: () -> Unit) {
                 TextButton(onClick = onBack) { Text("Назад") }
             })
             TabRow(selectedTabIndex = tab) {
-                listOf("Постоянные", "Приложение", "Протокол").forEachIndexed { i, title ->
+                listOf("Постоянные", "Приложение", "Протокол", "Приём пакетов").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title, fontSize = 12.sp) })
                 }
             }
@@ -342,9 +349,21 @@ fun SettingsScreen(store: Store, kit: KitInfo?, onBack: () -> Unit) {
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             when (tab) {
-                0 -> PermanentTab(store, kit)
+                0 -> PermanentTab(store, currentKit)
                 1 -> AppOptionsTab(store)
-                else -> LogTab(store)
+                2 -> LogTab(store)
+                else -> Column(
+                    Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState())
+                ) {
+                    KitImportPane(
+                        store = store,
+                        kit = currentKit,
+                        onImported = { info ->
+                            currentKit = info
+                            onImported(info)
+                        }
+                    )
+                }
             }
         }
     }

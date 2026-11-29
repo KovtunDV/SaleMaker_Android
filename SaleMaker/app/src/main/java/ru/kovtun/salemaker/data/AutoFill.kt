@@ -55,10 +55,21 @@ data class AutoFill(
     var headerRow: Int = 1,
     var searchColumns: List<String> = listOf("serial", "pp"),
     var exact: Boolean = false,
+    /**
+     * Показывать найденные значения для просмотра перед подстановкой.
+     * Если найдено несколько записей — плашка показывается всегда, независимо от настройки.
+     */
+    var review: Boolean = false,
     var fields: List<AutoField> = emptyList(),
 ) {
 
     val enabled: Boolean get() = fields.isNotEmpty()
+
+    /**
+     * Нужно ли показывать плашку просмотра найденных данных:
+     * несколько совпадений — всегда, одно — только при включённой настройке [review].
+     */
+    fun needsReview(found: Int): Boolean = found > 1 || (review && found > 0)
 
     fun isTableSource(): Boolean = source == SOURCE_TABLE
 
@@ -78,6 +89,7 @@ data class AutoFill(
         put("title", title)
         put("prefix", prefix)
         put("src", srcCol)
+        put("review", review)
         put("source", source)
         put("uri", uri)
         put("file", fileName)
@@ -140,6 +152,7 @@ data class AutoFill(
                 if (o.optString("source") == SOURCE_TABLE) emptyList() else listOf("serial", "pp")
             },
             exact = o.optBoolean("exact", false),
+            review = o.optBoolean("review", false),
             fields = readFields(o.optJSONArray("fields")),
         )
 

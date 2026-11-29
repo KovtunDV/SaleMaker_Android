@@ -83,4 +83,28 @@ class AutoFillCleanTest {
         assertEquals(listOf("Номер по п/п"), restored.searchColumns)
         assertEquals(1, restored.fields.size)
     }
+
+    @Test
+    fun `плашка просмотра — всегда при нескольких совпадениях`() {
+        val fill = AutoFill(review = false, fields = listOf(AutoField("P", "P")))
+        assertTrue(fill.needsReview(2))
+        assertTrue(fill.needsReview(5))
+        // одно совпадение без настройки — подставляем сразу
+        assertTrue(!fill.needsReview(1))
+        assertTrue(!fill.needsReview(0))
+    }
+
+    @Test
+    fun `плашка просмотра — по настройке при одном совпадении`() {
+        val fill = AutoFill(review = true, fields = listOf(AutoField("P", "P")))
+        assertTrue(fill.needsReview(1))
+        assertTrue(fill.needsReview(3))
+        assertTrue(!fill.needsReview(0))
+    }
+
+    @Test
+    fun `настройка просмотра сохраняется в json`() {
+        assertTrue(AutoFill.fromJson(AutoFill(review = true).toJson()).review)
+        assertTrue(!AutoFill.fromJson(AutoFill(review = false).toJson()).review)
+    }
 }

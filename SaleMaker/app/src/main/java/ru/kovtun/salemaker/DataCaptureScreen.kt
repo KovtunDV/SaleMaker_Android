@@ -95,6 +95,13 @@ private val OK = Color(0xFF7CFFC4)
  * @param rowIndex индекс строки для DataDraft (1..N), а не номер на экране
  * @param display  номер строки, который видит пользователь (снизу вверх)
  */
+private data class AutoReview(
+    val row: Int,
+    val col: Int,
+    val value: String,
+    val rows: List<Map<String, String>>,
+)
+
 private data class CellEdit(val rowIndex: Int, val col: Int, val display: Int)
 
 /** Меню действий над заполненной строкой (тап по номеру строки). */
@@ -624,6 +631,110 @@ fun DataCaptureScreen(
             },
             onCancel = { showSettings = false },
             onChanged = { resolver.clear(); persist() }
+        )
+    }
+
+    // ------------------------------------------------------------- просмотр найденных данных
+
+    // значение из сканера, для которого нашлись данные автозаполнения
+    var autoReview by remember { mutableStateOf<AutoReview?>(null) }
+    LaunchedEffect(DataDraft.pendingScanCell) {
+        val pending = DataDraft.pendingScanCell ?: return@LaunchedEffect
+        DataDraft.pendingScanCell = null
+        val row = pending.first
+        val col = pending.second
+        val value = pending.third
+        val fill = DataDraft.autofill
+        if (!fill.enabled) return@LaunchedEffect
+        val found = runCatching { resolver.matches(context, fill, value) }.getOrDefault(emptyList())
+        if (found.isEmpty()) return@LaunchedEffect
+        if (!fill.needsReview(found.size)) {
+            // одна запись и просмотр выключен — подставляем сразу и продолжаем сканирование
+            resolver.pick(found.first(), value)
+            persist()
+            onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+            return@LaunchedEffect
+        }
+        autoReview = AutoReview(row = row, col = col, value = value, rows = found)
+    }
+
+    autoReview?.let { review ->
+        val fill = DataDraft.autofill
+        var chosen by remember(review) { mutableStateOf(review.rows.firstOrNull()) }
+        AlertDialog(
+            onDismissRequest = { },
+            title = {
+                Text(
+                    if (review.rows.size > 1) "Найдено записей: ${review.rows.size}"
+                    else "Найдены данные",
+                    fontSize = 15.sp
+                )
+            },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Значение «${review.value}» — выберите запись для подстановки.",
+                        fontSize = 11.sp, color = MUTED
+                    )
+                    review.rows.forEach { row ->
+                        val active = chosen == row
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (active) Color(0xFF143A2B) else Color(0xFF121A26)
+                            )
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { chosen = row }.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = active, onClick = { chosen = row })
+                                Column(Modifier.weight(1f)) {
+                                    fill.fields.forEach { field ->
+                                        val v = row[field.key].orEmpty()
+                                        if (v.isNotBlank()) {
+                                            Text(
+                                                "${field.title}: $v",
+                                                fontSize = 12.sp,
+                                                color = if (active) OK else Color.Unspecified
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    chosen?.let { resolver.pick(it, review.value) }
+                    autoReview = null
+                    persist()
+                    // возвращаемся в окно сканирования на следующую ячейку
+                    onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+                }) { Text("Подставить") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        // повторить ввод: очищаем ячейку и снова открываем сканер на неё
+                        DataDraft.setCell(review.row, review.col, "")
+                        resolver.clear()
+                        autoReview = null
+                        persist()
+                        onScanCell(review.row, review.col, DataDraft.sequential)
+                    }) { Text("Повторить ввод", fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        resolver.clear()
+                        autoReview = null
+                        persist()
+                        onScanCell(0, DataDraft.firstDraftCell(), DataDraft.sequential)
+                    }) { Text("Без подстановки", fontSize = 12.sp) }
+                }
+            }
         )
     }
 
@@ -1414,6 +1525,8 @@ private fun AutoFillDialog(
     var headerRow by remember { mutableStateOf(initial.headerRow.toString()) }
     var searchColumns by remember { mutableStateOf(initial.searchColumns) }
     var exact by remember { mutableStateOf(initial.exact) }
+    // показывать найденные значения для просмотра (иначе подставляются сразу)
+    var review by remember { mutableStateOf(initial.review) }
     var fields by remember { mutableStateOf(initial.fields) }
     var loaded by remember { mutableStateOf<AutoFillSource.Table?>(null) }
     var sheets by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1624,6 +1737,14 @@ private fun AutoFillDialog(
                     Checkbox(checked = exact, onCheckedChange = { exact = it })
                     Text("Жёсткий поиск (только полное совпадение)", fontSize = 12.sp)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = review, onCheckedChange = { review = it })
+                    Text(
+                        "Показывать найденные значения для просмотра " +
+                            "(несколько совпадений — всегда)",
+                        fontSize = 12.sp
+                    )
+                }
 
                 if (dropped > 0) {
                     Text(
@@ -1690,6 +1811,7 @@ private fun AutoFillDialog(
                             // порядок колонок сохраняем как включённый, затем названия столбцов
                             searchColumns = searchColumns,
                             exact = exact,
+                            review = review,
                             fields = fields.map { it.copy(title = prefix + labelOf(it.key)) },
                         )
                     )

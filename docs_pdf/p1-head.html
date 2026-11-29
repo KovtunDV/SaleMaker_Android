@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>АПК SaleMaker — руководство пользователя</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 16mm 14mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    color: #1b2531; font-size: 10.5pt; line-height: 1.45; margin: 0;
+  }
+  h1, h2, h3, h4 { color: #0d3b2e; line-height: 1.2; }
+  h1 { font-size: 22pt; margin: 0 0 6mm 0; }
+  h2 {
+    font-size: 15pt; margin: 9mm 0 3mm 0; padding-bottom: 1.5mm;
+    border-bottom: 2px solid #12b06a; page-break-after: avoid;
+  }
+  h3 { font-size: 12pt; margin: 6mm 0 2mm 0; page-break-after: avoid; }
+  h4 { font-size: 10.5pt; margin: 4mm 0 1.5mm 0; page-break-after: avoid; }
+  p { margin: 0 0 2.2mm 0; text-align: justify; }
+  ul, ol { margin: 0 0 2.6mm 0; padding-left: 6mm; }
+  li { margin-bottom: 1mm; }
+  code, .mono {
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: 9pt;
+    background: #eef3f1; padding: 0.3mm 1.2mm; border-radius: 1.5mm; color: #0b4b36;
+  }
+  pre {
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: 8.5pt;
+    background: #f2f5f4; border-left: 3px solid #12b06a; padding: 2.5mm 3mm;
+    border-radius: 1.5mm; overflow-x: hidden; white-space: pre-wrap; margin: 2mm 0 3mm 0;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 2mm 0 3.5mm 0; font-size: 9.3pt; }
+  th, td { border: 0.4pt solid #b9c6c2; padding: 1.4mm 2mm; vertical-align: top; text-align: left; }
+  th { background: #e4efe9; font-weight: 600; }
+  tr { page-break-inside: avoid; }
+  .shot { margin: 3mm 0 4mm 0; text-align: center; page-break-inside: avoid; }
+  .shot img { width: 62mm; border: 0.5pt solid #9fb3ad; border-radius: 2mm; }
+  .shot.two img { width: 58mm; margin: 0 1.5mm; }
+  .shot .cap { font-size: 8.5pt; color: #4d615c; margin-top: 1.5mm; }
+  .note, .warn, .tip {
+    padding: 2.4mm 3mm; border-radius: 2mm; margin: 2.5mm 0 3mm 0; font-size: 9.6pt;
+    page-break-inside: avoid;
+  }
+  .note { background: #eef3f1; border-left: 3px solid #6a8f83; }
+  .warn { background: #fdf1e6; border-left: 3px solid #d9822b; }
+  .tip  { background: #e9f6ef; border-left: 3px solid #12b06a; }
+  .cover { text-align: center; padding-top: 40mm; page-break-after: always; }
+  .cover .logo { font-size: 30pt; font-weight: 700; color: #0d3b2e; letter-spacing: 0.5mm; }
+  .cover .sub { font-size: 13pt; color: #3f5a52; margin-top: 4mm; }
+  .cover .meta { margin-top: 26mm; font-size: 10pt; color: #5b6f69; line-height: 1.8; }
+  .toc { page-break-after: always; }
+  .toc ol { padding-left: 7mm; font-size: 10.2pt; }
+  .toc li { margin-bottom: 1.2mm; }
+  .toc a { color: #1b2531; text-decoration: none; }
+  .toc .l2 { margin-left: 5mm; font-size: 9.4pt; color: #40534d; }
+  .pagebreak { page-break-before: always; }
+  .kv td:first-child { width: 32%; font-family: "Cascadia Mono", Consolas, monospace; font-size: 8.8pt; }
+  .small { font-size: 9pt; color: #4d615c; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="logo">АПК SaleMaker</div>
+  <div class="sub">Руководство пользователя<br>настройка · применение · параметры · примеры</div>
+  <div class="meta">
+    Версия приложения: <b>1.37.5 (versionCode 78)</b><br>
+    Платформа: Android 8.0 и выше (API 26+)<br>
+    Работает полностью офлайн, данные не покидают устройство<br>
+    Документ от 29.11.2026
+  </div>
+</div>
+
+<div class="toc">
+<h2 style="margin-top:0">Содержание</h2>
+<ol>
+  <li><a href="#s1">Назначение и состав приложения</a></li>
+  <li><a href="#s2">Установка и первый запуск</a></li>
+  <li><a href="#s3">Приём пакетов АПК</a>
+    <div class="l2">типы пакетов · проверка · транспортный пароль · произвольный список · протоколы</div></li>
+  <li><a href="#s4">Настройки приложения</a>
+    <div class="l2">Постоянные · Приложение · Протокол · Приём пакетов</div></li>
+  <li><a href="#s5">Реестр и карточка оборудования</a>
+    <div class="l2">чек-лист · фотографии · обязательность · несохранённые изменения</div></li>
+  <li><a href="#s6">Сбор данных</a>
+    <div class="l2">структура таблицы · столбцы-группы · дубли · автозаполнение · сканирование · экспорт</div></li>
+  <li><a href="#s7">Чекование списка</a>
+    <div class="l2">загрузка · сверка · порядок строк · сохранение · сессии · сверка со списком</div></li>
+  <li><a href="#s8">Сканер штрихкодов</a></li>
+  <li><a href="#s9">Формирование пакета и архив</a>
+    <div class="l2">контроль полноты · XLSX по шаблону · фото · CSV/JSON</div></li>
+  <li><a href="#s10">Где хранятся данные</a></li>
+  <li><a href="#s11">Параметры config.yaml</a>
+    <div class="l2">template · apk · package · semantics · column_mapping · price_reference · checklists</div></li>
+  <li><a href="#s12">Формат пакета АПК (manifest.json)</a></li>
+  <li><a href="#s13">Типовые ошибки и решения</a></li>
+  <li><a href="#s14">Приложение: версии, файлы, тесты</a></li>
+</ol>
+</div>

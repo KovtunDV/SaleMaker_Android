@@ -32,19 +32,17 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         val photosDir = File(work, "photos").apply { mkdirs() }
 
         onProgress("Формирование XLSX")
-        val headers = kit.templateHeaders.ifEmpty { headersFromKitDir(kit) }
+        val headers = templateHeaderRows(kit, config)
         val columnCount = maxOf(
             headers.maxOfOrNull { it.size } ?: 0,
             config.checklists.values.maxOfOrNull { it.startColumn + it.fields.size } ?: 0,
             70
         )
 
-        val resolver = ColumnResolver(headers, config)
-        val rows = ArrayList<List<String>>()
-        headers.forEach { rows.add(it + List(columnCount - it.size) { "" }) }
-        // данные начинаются со строки config.template.start_row — как в исходном шаблоне:
-        // в пакете АПК шапка реестра приходит одной строкой CSV, а шаблон ждёт данные с 3-й строки
-        while (rows.size < config.template.startRow - 1) rows.add(List(columnCount) { "" })
+        val resolver = ColumnResolver(headers, config, config.template.headerRow)
+        // в шапку копируются ВСЕ строки шаблона до start_row (при header_row=1 и start_row=3 —
+        // первые две строки), названия столбцов берутся из строки header_row
+        val rows = ArrayList(RegistryHeader.headerBlock(headers, config.template.startRow, columnCount))
         val headerCount = rows.size
 
         var photoCount = 0
@@ -198,8 +196,37 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.')
 
     /**
-     * Шапка шаблона реестра из каталога комплекта: XLSX старого формата либо
-     * `registry_template.csv` пакета АПК (в нём одна строка заголовков).
+     * Строки шапки шаблона реестра:
+     * 1) сам шаблон XLSX из пакета (`config.template.path`), строки 1..`start_row`−1;
+     * 2) иначе сохранённые строки `registry_template.csv` (все, не только первая);
+     * 3) иначе однострочный заголовок из каталога комплекта.
+     */
+    private fun templateHeaderRows(kit: KitInfo, config: ConfigParser.Config): List<List<String>> {
+        val wanted = (config.template.startRow - 1).coerceAtLeast(1)
+        val src = File(kit.dir, KitImporter.TEMPLATE_SRC)
+        if (src.exists()) {
+            // раскладка по номеру строки: пустые строки шаблона тоже копируются
+            val byRow = HashMap<Int, List<String>>()
+            runCatching {
+                val sheetCfg = config.template.sheet.trim()
+                val sheetName = sheetCfg.toIntOrNull()
+                    ?.let { index -> XlsxReader.sheetNames(src).getOrNull(index) }
+                    ?: sheetCfg.ifBlank { null }
+                XlsxReader.read(src, sheetName) { row, cells ->
+                    if (row in 1..wanted) {
+                        val max = (cells.keys.maxOrNull() ?: -1) + 1
+                        byRow[row] = List(max) { cells[it] ?: "" }
+                    }
+                }
+            }
+            if (byRow.isNotEmpty()) return (1..wanted).map { byRow[it] ?: emptyList() }
+        }
+        return kit.templateHeaders.ifEmpty { headersFromKitDir(kit) }
+    }
+
+    /**
+     * Шапка шаблона реестра из каталога комплекта: XLSX (`template_src.xlsx`/`template.xlsx`)
+     * либо `registry_template.csv` пакета АПК (все строки, если их несколько).
      */
     private fun headersFromKitDir(kit: KitInfo): List<List<String>> {
         val out = ArrayList<List<String>>()
@@ -218,26 +245,20 @@ class PackageBuilder(private val context: Context, private val store: Store) {
                 runCatching {
                     val table = Csv.parse(csv.readText(Charsets.UTF_8))
                     if (table.headers.isNotEmpty()) out.add(table.headers)
+                    table.rows.forEach { row -> if (row.any { it.isNotBlank() }) out.add(row) }
                 }
             }
         }
         return out.ifEmpty { listOf(emptyList()) }
     }
 
-    /** Сопоставление колонок шаблона по названию. */
+    /** Сопоставление колонок шаблона по названию (в первую очередь — строка `header_row`). */
     private class ColumnResolver(
         private val headers: List<List<String>>,
         private val config: ConfigParser.Config,
+        private val headerRow: Int = 1,
     ) {
-        fun find(prefix: String): Int {
-            val p = prefix.trim().lowercase()
-            headers.forEach { row ->
-                row.forEachIndexed { i, name ->
-                    if (name.trim().lowercase().startsWith(p)) return i
-                }
-            }
-            return -1
-        }
+        fun find(prefix: String): Int = RegistryHeader.findColumn(headers, headerRow, prefix)
 
         fun byLetter(column: String?): Int {
             if (column.isNullOrBlank()) return -1

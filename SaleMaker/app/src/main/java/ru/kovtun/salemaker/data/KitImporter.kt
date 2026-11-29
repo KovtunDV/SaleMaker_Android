@@ -262,10 +262,15 @@ class KitImporter(private val context: Context, private val store: Store) {
                 emptyList()
             }
 
-            // --- шапка шаблона реестра (registry_template.csv)
+            // --- шапка шаблона реестра (registry_template.csv):
+            // сохраняем ВСЕ строки шапки, а не только первую — в шаблоне их может быть несколько
+            // (header_row указывает, в какой из них названия столбцов, start_row — где данные)
             val templateHeaders = if (createsKit && m.has(registryTemplateFile(m))) {
                 val table = Csv.parse(text(registryTemplateFile(m)), m.delimiter.firstOrNull())
-                if (table.headers.isEmpty()) emptyList() else listOf(table.headers)
+                buildList {
+                    if (table.headers.isNotEmpty()) add(table.headers)
+                    table.rows.forEach { row -> if (row.any { it.isNotBlank() }) add(row) }
+                }
             } else {
                 store.activeKit()?.templateHeaders ?: emptyList()
             }
@@ -312,6 +317,16 @@ class KitImporter(private val context: Context, private val store: Store) {
                     if (m.has(registryTemplateFile(m))) {
                         File(kitDir, registryTemplateFile(m))
                             .writeText(text(registryTemplateFile(m)), Charsets.UTF_8)
+                    }
+                    // сам шаблон XLSX (config → template.path) — если он есть в пакете
+                    val templatePath = config.template.path.trim()
+                    if (templatePath.isNotEmpty()) {
+                        val entry = zip.getEntry(templatePath)
+                        if (entry != null && !entry.isDirectory) {
+                            zip.getInputStream(entry).use { input ->
+                                File(kitDir, TEMPLATE_SRC).outputStream().use { input.copyTo(it) }
+                            }
+                        }
                     }
                 }.onFailure { store.log("kit", "не удалось сохранить файлы пакета: ${it.message}") }
             }
@@ -592,5 +607,8 @@ class KitImporter(private val context: Context, private val store: Store) {
         const val TEMPLATES = "checklist_templates.yaml"
         const val REGISTRY_TEMPLATE = "registry_template.csv"
         const val REGISTRY = "registry.csv"
+
+        /** Копия шаблона XLSX из пакета (config → template.path) в каталоге комплекта. */
+        const val TEMPLATE_SRC = "template_src.xlsx"
     }
 }

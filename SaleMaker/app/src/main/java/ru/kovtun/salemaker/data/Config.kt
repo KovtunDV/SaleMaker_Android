@@ -48,7 +48,13 @@ object ConfigParser {
         val hint: String,
     )
 
-    data class TemplateCfg(val headerRow: Int, val startRow: Int, val sheet: String)
+    data class TemplateCfg(
+        val headerRow: Int,
+        val startRow: Int,
+        val sheet: String,
+        /** Путь к шаблону внутри пакета (например, `Spav/template.xlsx`). */
+        val path: String = "",
+    )
 
     data class ApkCfg(
         val maxRegistryRows: Int = 1000,
@@ -204,6 +210,7 @@ object ConfigParser {
                 headerRow = int(template["header_row"]) ?: 1,
                 startRow = int(template["start_row"]) ?: 3,
                 sheet = str(template["sheet"]) ?: "0",
+                path = str(template["path"]) ?: "",
             ),
             apk = ApkCfg(
                 maxRegistryRows = int(apk["max_registry_rows"]) ?: 1000,

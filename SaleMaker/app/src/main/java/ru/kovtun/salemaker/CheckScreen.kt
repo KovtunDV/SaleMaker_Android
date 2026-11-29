@@ -105,22 +105,23 @@ fun CheckScreen(
     var showMatch by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var notFound by remember { mutableStateOf<String?>(null) }
-    var confirmWrite by remember { mutableStateOf<Pair<CheckRow, String>?>(null) }
+    var confirmWrite by remember { mutableStateOf<Triple<CheckRow, String, Boolean>?>(null) }
     var choose by remember { mutableStateOf<List<CheckRow>?>(null) }
-    var duplicate by remember { mutableStateOf<CheckRow?>(null) }
+    var duplicate by remember { mutableStateOf<Pair<CheckRow, Boolean>?>(null) }
+    // значение пришло из сканера — после решения снова открываем камеру (поточный режим)
+    var chooseFromScanner by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf("") }
     var editRow by remember { mutableStateOf<CheckRow?>(null) }
     var deleteSessionId by remember { mutableStateOf<CheckList.SessionEntry?>(null) }
 
     val rows = remember(tick, CheckList.rows.size, CheckList.sort, CheckList.markedCount) { CheckList.visibleRows() }
     val hScroll = rememberScrollState()
-    val sortLabel = remember(tick) { CheckList.sort.label }
     val statusText = remember(tick) {
         if (!CheckList.isLoaded()) "Список не загружен"
         else "${CheckList.title} · отмечено ${CheckList.markedCount} из ${CheckList.total}"
     }
 
-    fun write(row: CheckRow, value: String) {
+    fun write(row: CheckRow, value: String, thenScan: Boolean = false) {
         CheckList.mark(row.number, value)
         CheckList.save(context)
         Util.playCheckSound(context, Util.CheckSound.SUCCESS)
@@ -128,6 +129,8 @@ fun CheckScreen(
         error = null
         query = ""
         tick++
+        // поточный режим: после записи возвращаемся в сканер
+        if (thenScan) onScan()
     }
 
     /**
@@ -156,21 +159,21 @@ fun CheckScreen(
             }
             is CheckResult.Write -> {
                 if (Util.checkConfirm(context)) {
-                    // результат показываем на подтверждение
-                    confirmWrite = result.row to value
+                    // результат показываем на подтверждение (после решения — в сканер, если он и вызвал)
+                    confirmWrite = Triple(result.row, value, fromScanner)
                     Util.playCheckSound(context, Util.CheckSound.SUCCESS)
                 } else {
-                    write(result.row, value)
-                    if (fromScanner && CheckList.sequential) onScan()
+                    write(result.row, value, thenScan = fromScanner && CheckList.sequential)
                 }
             }
             is CheckResult.Choose -> {
                 pending = value
+                chooseFromScanner = fromScanner
                 choose = result.candidates
             }
             is CheckResult.Duplicate -> {
                 pending = value
-                duplicate = result.row
+                duplicate = result.row to fromScanner
                 Util.playCheckSound(context, Util.CheckSound.DUPLICATE)
             }
         }
@@ -272,7 +275,7 @@ fun CheckScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(onClick = onScan, modifier = Modifier.weight(1f)) {
-                    Text("Сканировать", fontSize = 12.sp)
+                    Text("Сканер", fontSize = 12.sp)
                 }
                 OutlinedButton(onClick = { showLoad = true }) { Text("Загрузить", fontSize = 12.sp) }
                 OutlinedButton(onClick = { showOpen = true }) { Text("Открыть", fontSize = 12.sp) }
@@ -285,7 +288,7 @@ fun CheckScreen(
                 Text(it, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 11.sp, color = CHECK_ERR)
             }
 
-            // порядок строк (выпадающий список) + сохранение + сверка со списком
+            // три кнопки в одну линию: порядок строк (только значок), сверка со списком, сохранение
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -293,7 +296,7 @@ fun CheckScreen(
             ) {
                 Box {
                     OutlinedButton(onClick = { sortMenu = true }) {
-                        Text("Порядок: $sortLabel", fontSize = 11.sp)
+                        Text("▾", fontSize = 16.sp)
                     }
                     DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                         CheckSort.values().forEach { mode ->
@@ -309,20 +312,20 @@ fun CheckScreen(
                         }
                     }
                 }
-                OutlinedButton(onClick = { showMatch = true }) { Text("Сверка со списком", fontSize = 11.sp) }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+                OutlinedButton(
+                    onClick = { showMatch = true },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Сверка со списком", fontSize = 11.sp) }
                 Button(onClick = { showSave = true }, modifier = Modifier.weight(1f)) {
-                    Text("Сохранить", fontSize = 12.sp)
+                    Text("Сохранить", fontSize = 11.sp)
                 }
             }
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
-                    .horizontalScroll(hScroll),
+                    .horizontalScroll(hScroll)
+                    // тап по заголовку таблицы тоже открывает выбор порядка строк
+                    .clickable { sortMenu = true },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.width(NUM_W)) { Text("№", fontSize = 10.sp, color = CHECK_MUTED) }
@@ -337,7 +340,7 @@ fun CheckScreen(
                 }
             }
             Text(
-                "Таблица листается вбок; зелёные строки — уже сверенные.",
+                "Таблица листается вбок; тап по заголовку — порядок строк; зелёные строки — сверенные.",
                 Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 10.sp, color = CHECK_MUTED
             )
             if (rows.isEmpty()) {
@@ -521,7 +524,7 @@ fun CheckScreen(
     }
 
     // подтверждение найденной записи (настройка «спрашивать перед вводом»)
-    confirmWrite?.let { (row, value) ->
+    confirmWrite?.let { (row, value, fromScanner) ->
         AlertDialog(
             onDismissRequest = { confirmWrite = null },
             title = { Text("Найдена запись", fontSize = 15.sp) },
@@ -535,10 +538,16 @@ fun CheckScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmWrite = null
-                    write(row, value)
+                    write(row, value, thenScan = fromScanner && CheckList.sequential)
                 }) { Text("Записать") }
             },
-            dismissButton = { TextButton(onClick = { confirmWrite = null }) { Text("Отмена") } }
+            dismissButton = {
+                TextButton(onClick = {
+                    confirmWrite = null
+                    message = "Внесение «$value» отменено"
+                    if (fromScanner && CheckList.sequential) onScan()
+                }) { Text("Отмена") }
+            }
         )
     }
 
@@ -580,11 +589,11 @@ fun CheckScreen(
                                 Modifier.fillMaxWidth().clickable {
                                     if (row.marked) {
                                         choose = null
-                                        duplicate = row
+                                        duplicate = row to chooseFromScanner
                                         Util.playCheckSound(context, Util.CheckSound.DUPLICATE)
                                     } else {
                                         choose = null
-                                        write(row, pending)
+                                        write(row, pending, thenScan = chooseFromScanner && CheckList.sequential)
                                     }
                                 }.padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -607,7 +616,7 @@ fun CheckScreen(
         )
     }
 
-    duplicate?.let { row ->
+    duplicate?.let { (row, fromScanner) ->
         AlertDialog(
             onDismissRequest = { duplicate = null },
             title = { Text("Запись уже сверена", fontSize = 15.sp) },
@@ -621,13 +630,15 @@ fun CheckScreen(
             confirmButton = {
                 TextButton(onClick = {
                     duplicate = null
-                    write(row, pending)
+                    write(row, pending, thenScan = fromScanner && CheckList.sequential)
                 }) { Text("Переписать", color = CHECK_WARN) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     duplicate = null
                     message = "Внесение «$pending» отменено"
+                    // при любом выборе в поточном режиме возвращаемся в сканер
+                    if (fromScanner && CheckList.sequential) onScan()
                 }) { Text("Отказаться") }
             }
         )

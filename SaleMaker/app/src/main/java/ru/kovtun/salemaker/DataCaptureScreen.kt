@@ -128,6 +128,8 @@ fun DataCaptureScreen(
     var pendingTitles by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDup by remember { mutableStateOf<List<Boolean>>(emptyList()) }
     var pendingGroup by remember { mutableStateOf<List<Boolean>>(emptyList()) }
+    // автозаполнение, настроенное в диалоге: применяется по «Готово» вместе с числом столбцов
+    var pendingAuto by remember { mutableStateOf<AutoFill?>(null) }
     // rowIndex — индекс строки в DataDraft.rows + 1 (НЕ путать с номером на экране)
     var editCell by remember { mutableStateOf<CellEdit?>(null) }
     var rowMenu by remember { mutableStateOf<RowMenu?>(null) }
@@ -182,25 +184,38 @@ fun DataCaptureScreen(
         }
     }
 
-    /** «Готово» в настройках: число столбцов, имена и флажки применяются вместе. */
-    fun applySettings(cols: Int, titles: List<String>, dup: List<Boolean>, group: List<Boolean>) {
+    /**
+     * «Готово» в настройках: число столбцов, имена, флажки и автозаполнение.
+     * Автозаполнение ставится ДО `ensure()`, чтобы выбранный столбец-источник не сбросился
+     * на первый из-за ещё старого числа столбцов.
+     */
+    fun applySettings(
+        cols: Int,
+        titles: List<String>,
+        dup: List<Boolean>,
+        group: List<Boolean>,
+        auto: AutoFill?,
+    ) {
+        fun commit() {
+            if (auto != null) DataDraft.autofill = auto
+            applyTitlesAndDup(titles, dup, group)
+            resolver.clear()
+            persist()
+        }
         if (cols != DataDraft.cols) {
             if (DataDraft.isEmptyData()) {
                 DataDraft.changeCols(cols)
-                applyTitlesAndDup(titles, dup, group)
-                resolver.clear()
-                persist()
+                commit()
             } else {
                 // данные есть — сначала спрашиваем подтверждение о переносе
                 pendingTitles = titles
                 pendingDup = dup
                 pendingGroup = group
+                pendingAuto = auto
                 pendingCols = cols
             }
         } else {
-            applyTitlesAndDup(titles, dup, group)
-            resolver.clear()
-            persist()
+            commit()
         }
     }
 
@@ -603,9 +618,9 @@ fun DataCaptureScreen(
     if (showSettings) {
         SettingsDialog(
             kit = kit,
-            onDone = { cols, titles, dup, group ->
+            onDone = { cols, titles, dup, group, auto ->
                 showSettings = false
-                applySettings(cols, titles, dup, group)
+                applySettings(cols, titles, dup, group, auto)
             },
             onCancel = { showSettings = false },
             onChanged = { resolver.clear(); persist() }
@@ -822,6 +837,7 @@ fun DataCaptureScreen(
                 pendingCols = null
                 pendingTitles = emptyList()
                 pendingDup = emptyList()
+                pendingAuto = null
             },
             title = { Text("Сменить число столбцов?") },
             text = {
@@ -836,10 +852,12 @@ fun DataCaptureScreen(
             confirmButton = {
                 TextButton(onClick = {
                     DataDraft.changeCols(n)
+                    pendingAuto?.let { DataDraft.autofill = it }
                     applyTitlesAndDup(pendingTitles, pendingDup, pendingGroup)
                     pendingCols = null
                     pendingTitles = emptyList()
                     pendingDup = emptyList()
+                    pendingAuto = null
                     resolver.clear()
                     persist()
                 }) { Text("Перенести") }
@@ -849,6 +867,7 @@ fun DataCaptureScreen(
                     pendingCols = null
                     pendingTitles = emptyList()
                     pendingDup = emptyList()
+                    pendingAuto = null
                 }) { Text("Отмена") }
             }
         )
@@ -1033,7 +1052,7 @@ private fun infoLine(): String {
 @Composable
 private fun SettingsDialog(
     kit: KitInfo?,
-    onDone: (Int, List<String>, List<Boolean>, List<Boolean>) -> Unit,
+    onDone: (Int, List<String>, List<Boolean>, List<Boolean>, AutoFill?) -> Unit,
     onCancel: () -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -1064,6 +1083,8 @@ private fun SettingsDialog(
             for (i in 0 until DataDraft.MAX_COLS) add(DataDraft.groupFlags.getOrElse(i) { false })
         }
     }
+    // автозаполнение, настроенное в этом же окне: применяется при «Готово»
+    var editedAuto by remember { mutableStateOf<AutoFill?>(null) }
     var showSaveTemplate by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
     val t = tick
@@ -1074,15 +1095,14 @@ private fun SettingsDialog(
     var editingAuto by remember { mutableStateOf(false) }
     if (editingAuto) {
         AutoFillDialog(
-            initial = DataDraft.autofill,
+            initial = editedAuto ?: DataDraft.autofill,
             cols = selCols,
             onDismiss = { editingAuto = false },
             onSave = { saved ->
-                DataDraft.autofill = saved
-                DataDraft.ensure()
-                if (DataDraft.autofill.srcCol >= DataDraft.cols) DataDraft.autofill.srcCol = 0
+                // сохраняем в отложенное состояние: применится по «Готово» вместе с числом столбцов,
+                // иначе выбранный столбец-источник сбрасывался на первый
+                editedAuto = saved
                 editingAuto = false
-                onChanged()
                 tick++
             }
         )
@@ -1177,7 +1197,7 @@ private fun SettingsDialog(
                         Text("Столбец ${c + 1}", fontSize = 12.sp)
                     }
                 }
-                val currentFill = DataDraft.autofill
+                val currentFill = editedAuto ?: DataDraft.autofill
                 if (currentFill.fields.any { it.dupCheck }) {
                     Text(
                         "Дубли также проверяются в отмеченных столбцах автозаполнения.",
@@ -1298,7 +1318,9 @@ private fun SettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onDone(selCols, titles.toList(), dupFlags.toList(), groupFlags.toList()) }) {
+            TextButton(onClick = {
+                onDone(selCols, titles.toList(), dupFlags.toList(), groupFlags.toList(), editedAuto)
+            }) {
                 Text("Готово")
             }
         },
@@ -1350,7 +1372,7 @@ private fun SettingsDialog(
                             titles = titles.toList(),
                             dup = dupFlags.toList(),
                             group = groupFlags.toList(),
-                            autofill = DataDraft.autofill,
+                            autofill = editedAuto ?: DataDraft.autofill,
                             sequential = DataDraft.sequential,
                             block = DataDraft.block,
                         )
@@ -1396,6 +1418,7 @@ private fun AutoFillDialog(
     var loaded by remember { mutableStateOf<AutoFillSource.Table?>(null) }
     var sheets by remember { mutableStateOf<List<String>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var dropped by remember { mutableStateOf(0) }
     val scroll = rememberScrollState()
 
     val headerNum = headerRow.toIntOrNull()?.coerceAtLeast(1) ?: 1
@@ -1422,6 +1445,17 @@ private fun AutoFillDialog(
 
     val columns = if (source == AutoFill.SOURCE_TABLE) loaded?.headers.orEmpty()
     else RefFields.list.map { it.first }
+
+    // источник или его колонки изменились — убираем неактуальные столбцы из правила:
+    // их больше нет в выбранной таблице/справочнике, подставлять их некуда
+    LaunchedEffect(columns) {
+        val cleaned = AutoFill.clean(searchColumns, fields, columns)
+        if (cleaned.searchColumns != searchColumns) searchColumns = cleaned.searchColumns
+        if (cleaned.dropped > 0) {
+            fields = cleaned.fields
+            dropped += cleaned.dropped
+        }
+    }
     val labelOf: (String) -> String = { key ->
         if (source == AutoFill.SOURCE_TABLE) key else RefFields.label(key)
     }
@@ -1591,6 +1625,12 @@ private fun AutoFillDialog(
                     Text("Жёсткий поиск (только полное совпадение)", fontSize = 12.sp)
                 }
 
+                if (dropped > 0) {
+                    Text(
+                        "Удалены неактуальные столбцы: $dropped — их нет в выбранном источнике.",
+                        fontSize = 10.sp, color = Color(0xFFFFB86B)
+                    )
+                }
                 Text("4. Что подставить в таблицу", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Название столбца = префикс + название колонки источника. " +

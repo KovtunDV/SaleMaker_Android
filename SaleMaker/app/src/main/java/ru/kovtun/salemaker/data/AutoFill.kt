@@ -102,6 +102,31 @@ data class AutoFill(
             else -> selected + key
         }
 
+        /** Итог чистки правила после смены источника/колонок. */
+        data class Cleaned(
+            val searchColumns: List<String>,
+            val fields: List<AutoField>,
+            /** Сколько столбцов подстановки удалено как неактуальные. */
+            val dropped: Int,
+        )
+
+        /**
+         * Смена источника («Где искать») или набора его колонок: убираем из правила
+         * неактуальные столбцы поиска и столбцы подстановки — их больше нет в источнике.
+         * Если колонки источника неизвестны (не выбран файл) — правило не меняется.
+         */
+        fun clean(
+            searchColumns: List<String>,
+            fields: List<AutoField>,
+            columns: List<String>,
+        ): Cleaned {
+            if (columns.isEmpty()) return Cleaned(searchColumns, fields, 0)
+            val known = columns.toSet()
+            val search = searchColumns.filter { it in known }.ifEmpty { listOf(columns.first()) }
+            val kept = fields.filter { it.key in known }
+            return Cleaned(search, kept, fields.size - kept.size)
+        }
+
         fun fromJson(o: JSONObject): AutoFill = AutoFill(
             title = o.optString("title", "Автозаполнение"),
             prefix = o.optString("prefix"),

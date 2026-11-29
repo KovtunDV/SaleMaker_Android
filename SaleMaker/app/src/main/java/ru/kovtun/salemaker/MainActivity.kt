@@ -184,6 +184,7 @@ fun SaleMakerApp() {
             } else {
                 scanTarget = ScanTarget.DataCell(0, DataDraft.firstDraftCell(), true)
                 scanEpoch++          // перезапуск сканера на следующую ячейку
+                screen = Screen.Scan // возвращаемся в камеру (в т.ч. после плашки просмотра)
             }
         } else {
             // без «сканирования без выхода из камеры»: последняя ячейка строки

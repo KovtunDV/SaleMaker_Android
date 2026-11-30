@@ -456,7 +456,8 @@ fun ScannerScreen(
                         val input = InputImage.fromMediaImage(image, proxy.imageInfo.rotationDegrees)
 
                         fun deliver(value: String?, format: String) {
-                            val v = value?.trim().orEmpty()
+                            // значение штрихкода тоже проходит правило буквы O (без исключений)
+                            val v = fixLetterO(value?.trim().orEmpty().uppercase())
                             if (v.length < 3) return                       // слишком коротко — мусор
                             if (v.any { it.code < 32 }) return              // управляющие символы
                             val now = System.currentTimeMillis()

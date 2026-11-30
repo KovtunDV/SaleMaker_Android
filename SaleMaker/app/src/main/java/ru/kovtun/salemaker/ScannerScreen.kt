@@ -1002,21 +1002,28 @@ private fun normalizeSerial(value: String, extras: String): String {
 }
 
 /**
- * В серийных номерах буква O почти всегда означает цифру 0:
- * если слева или справа от неё стоит цифра, это ноль, а не буква.
- * Одиночная буква O (например, в буквенном префиксе) остаётся буквой.
+ * В серийных номерах буква O обычно означает цифру 0 — но только во второй половине номера.
  *
- * Цепочки вида «OO2» тоже превращаются в «002»: правило применяется,
- * пока в строке есть изменения.
+ * Правило:
+ *  - первая половина (позиции 1..N/2): O рядом с цифрой — это ноль, одиночная O остаётся буквой
+ *    (буквенные префиксы вроде «OMX…» сохраняются);
+ *  - вторая половина (позиции N/2+1..N): любая O — всегда ноль (там букв уже нет).
+ *
+ * Цепочки вида «OO2» тоже превращаются в «002»: правило применяется, пока есть изменения.
+ * Используется только при распознавании сканером; ручной ввод не меняется.
  */
 internal fun fixLetterO(value: String): String {
     if (value.length < 2 || value.none { it == 'O' }) return value
-    var current = value
-    // каждая замена может сделать соседнюю O «рядом с цифрой» — повторяем до стабилизации
-    repeat(value.length) {
-        val chars = current.toCharArray()
+    val half = value.length / 2          // позиции 1..half — первая половина
+    val chars = value.toCharArray()
+    // вторая половина: буква O всегда означает цифру 0
+    for (i in half until chars.size) {
+        if (chars[i] == 'O') chars[i] = '0'
+    }
+    // первая половина: прежнее правило «O рядом с цифрой — это ноль», до стабилизации
+    repeat(chars.size) {
         var changed = false
-        for (i in chars.indices) {
+        for (i in 0 until half) {
             if (chars[i] != 'O') continue
             val leftDigit = i > 0 && chars[i - 1].isDigit()
             val rightDigit = i < chars.lastIndex && chars[i + 1].isDigit()
@@ -1025,11 +1032,11 @@ internal fun fixLetterO(value: String): String {
                 changed = true
             }
         }
-        if (!changed) return current
-        current = String(chars)
+        if (!changed) return String(chars)
     }
-    return current
+    return String(chars)
 }
+
 
 private val SERIAL_LABEL = Regex(
     "^(S\\s*/\\s*N|SN|SERIAL\\s*(NUMBER|NO\\.?)?|SER\\.?|PART\\s*(NO\\.?|NUMBER)|P\\s*/\\s*N|MODEL|MOD|" +

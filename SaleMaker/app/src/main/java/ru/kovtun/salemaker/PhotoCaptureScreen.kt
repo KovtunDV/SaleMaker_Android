@@ -79,7 +79,10 @@ fun PhotoCaptureScreen(
     var aspect by remember {
         mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_aspect"] ?: "3:4")
     }
-    var autoFrame by remember { mutableStateOf(true) }
+    // автокадр запоминается в настройках и применяется во всех следующих сеансах съёмки
+    var autoFrame by remember {
+        mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_autoframe"] != "0")
+    }
     var busyMessage by remember { mutableStateOf("СЪЁМКА…") }
 
     var zoomRatio by remember { mutableStateOf(1f) }
@@ -340,7 +343,12 @@ fun PhotoCaptureScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.Checkbox(
                         checked = autoFrame,
-                        onCheckedChange = { autoFrame = it }
+                        onCheckedChange = {
+                            autoFrame = it
+                            ru.kovtun.salemaker.data.Util.saveSetting(
+                                context, "photo_autoframe", if (it) "1" else "0"
+                            )
+                        }
                     )
                     Text("Автокадр объекта", fontSize = 12.sp)
                 }

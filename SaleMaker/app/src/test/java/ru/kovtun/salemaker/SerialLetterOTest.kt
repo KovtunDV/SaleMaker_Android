@@ -4,8 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Разбор распознанного текста: буква O рядом с цифрой — это ноль.
- * Правило работает для номеров, где OCR путает 0 и O.
+ * Разбор распознанного текста: буква O — это ноль только во второй половине номера.
+ *
+ * Первая половина (позиции 1..N/2): прежнее правило — O рядом с цифрой становится нулём,
+ * одиночная O остаётся буквой (буквенный префикс).
+ * Вторая половина (позиции N/2+1..N): любая O — всегда ноль.
  */
 class SerialLetterOTest {
 
@@ -23,11 +26,21 @@ class SerialLetterOTest {
     }
 
     @Test
-    fun `одиночная буква O остаётся буквой`() {
+    fun `буквенный префикс сохраняется`() {
         assertEquals("O", fixLetterO("O"))
         assertEquals("ABC", fixLetterO("ABC"))
-        assertEquals("MO", fixLetterO("MO"))
         assertEquals("OM", fixLetterO("OM"))
+        // префикс в первой половине: O рядом с буквой остаётся буквой
+        assertEquals("OMX421", fixLetterO("OMX421"))
+        assertEquals("OAB1234", fixLetterO("OAB1234"))
+    }
+
+    @Test
+    fun `во второй половине любая O становится нулём`() {
+        // 6 символов: первая половина — позиции 1..3, вторая — 4..6
+        assertEquals("AB1203", fixLetterO("AB12O3"))
+        assertEquals("M0", fixLetterO("MO"))
+        assertEquals("701790930950R", fixLetterO("70179O93O95OR"))
     }
 
     @Test
@@ -39,7 +52,7 @@ class SerialLetterOTest {
 
     @Test
     fun `другие буквы не меняются`() {
-        assertEquals("X1023X", fixLetterO("X1O23X"))   // O справа от цифры — тоже ноль
-        assertEquals("1О2", fixLetterO("1О2"))   // кириллическая О — не наша буква, её заменяет нормализация
+        assertEquals("X1023X", fixLetterO("X1O23X"))
+        assertEquals("1О2", fixLetterO("1О2"))   // кириллическая О — её заменяет нормализация
     }
 }

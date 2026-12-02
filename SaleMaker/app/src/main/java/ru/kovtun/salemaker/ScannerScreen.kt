@@ -792,39 +792,6 @@ fun ScannerScreen(
                 }
             }
 
-            // режим «текст»: ранее отсканированные значения — самые свежие внизу,
-            // тап по строке возвращает значение в поле ввода
-            if (ocrMode && result == null && history.isNotEmpty()) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xAA000000), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        "Ранее отсканировано · тап — в поле",
-                        color = Color(0xFF9FB2C8), fontSize = 9.sp
-                    )
-                    history.take(5).reversed().forEach { item ->
-                        Text(
-                            item.value,
-                            color = Color(0xFF9FD8C0),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    result = item.value
-                                    resultFormat = item.format
-                                    paused.set(true)
-                                    scanActive = false
-                                }
-                                .padding(vertical = 1.dp)
-                        )
-                    }
-                }
-            }
-
             if (result == null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

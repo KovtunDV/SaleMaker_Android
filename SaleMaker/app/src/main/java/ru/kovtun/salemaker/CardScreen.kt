@@ -1,6 +1,9 @@
 package ru.kovtun.salemaker
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -150,6 +153,25 @@ fun CardScreen(
         }
     }
 
+    // съёмка через системное приложение камеры (надёжный путь для промышленных ТСД)
+    var sysSlot by remember { mutableStateOf<Int?>(null) }
+    var sysFile by remember { mutableStateOf<File?>(null) }
+    val systemCamLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val slot = sysSlot
+        val file = sysFile
+        sysSlot = null
+        sysFile = null
+        if (res.resultCode == Activity.RESULT_OK && slot != null && file != null) {
+            if (file.exists() && file.length() > 0) {
+                acceptCapture(slot, file)
+            } else {
+                errors = listOf("Системная камера не сохранила снимок")
+            }
+        }
+    }
+
     fun capture(slot: Int) {
         if (!cameraGranted) {
             errors = listOf("Нет доступа к камере — разрешите его в системном запросе и повторите")
@@ -158,6 +180,26 @@ fun CardScreen(
         }
         if (rec.serial.isBlank()) {
             errors = listOf("Сначала укажите серийный номер — по нему формируется имя файла")
+            return
+        }
+        // в настройках включена съёмка через системную камеру
+        if (Util.settings(context)["photo_system_cam"] == "1") {
+            val file = File(context.cacheDir, "sys-${System.currentTimeMillis()}.jpg")
+            val launched = runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                sysSlot = slot
+                sysFile = file
+                systemCamLauncher.launch(intent)
+            }.isSuccess
+            if (!launched) {
+                sysSlot = null
+                sysFile = null
+                errors = listOf("Системная камера недоступна на этом устройстве")
+            }
             return
         }
         val f = File(context.cacheDir, "cap-${System.currentTimeMillis()}.jpg")

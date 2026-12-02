@@ -543,6 +543,33 @@ private fun AppOptionsTab(store: Store) {
         )
 
         Spacer(Modifier.height(4.dp))
+        Text("Съёмка фото на промышленных ТСД", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(
+                checked = (values["photo_system_cam"] ?: "0") == "1",
+                onCheckedChange = { put("photo_system_cam", if (it) "1" else "0") }
+            )
+            Text("Снимать через системную камеру", fontSize = 12.sp)
+        }
+        Text(
+            "Снимок делает системное приложение камеры — надёжнее всего там, где встроенная " +
+                "камера вызывает зависания (Urovo DT500UHF и подобные ТСД).",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(
+                checked = (values["photo_compat_shot"] ?: "0") == "1",
+                onCheckedChange = { put("photo_compat_shot", if (it) "1" else "0") }
+            )
+            Text("Съёмка с экрана (совместимость)", fontSize = 12.sp)
+        }
+        Text(
+            "Кадр берётся из превью без системного снимка (ImageCapture). Помогает, если " +
+                "встроенная камера делает снимок с ошибкой.",
+            fontSize = 11.sp, color = Color(0xFF8FA6C4)
+        )
+
+        Spacer(Modifier.height(4.dp))
         Text("Камера в сканере", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val scanFacing = values["scan_camera_facing"] ?: "0"

@@ -83,10 +83,6 @@ fun PhotoCaptureScreen(
     var autoFrame by remember {
         mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_autoframe"] != "0")
     }
-    // «съёмка с экрана» (совместимость): для устройств, где ImageCapture не работает (Urovo и др.)
-    var compatShot by remember {
-        mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_compat_shot"] == "1")
-    }
     var busyMessage by remember { mutableStateOf("СЪЁМКА…") }
 
     var zoomRatio by remember { mutableStateOf(1f) }
@@ -153,7 +149,9 @@ fun PhotoCaptureScreen(
     fun takeShot() {
         if (busy || captured != null) return
         // совместимость: сразу снимаем кадр, который видит пользователь
-        if (compatShot || captureRef[0] == null) {
+        // режим совместимости включается в настройках приложения («Съёмка с экрана»)
+        if (ru.kovtun.salemaker.data.Util.settings(context)["photo_compat_shot"] == "1" ||
+            captureRef[0] == null) {
             shootFromPreview()
             return
         }
@@ -416,18 +414,6 @@ fun PhotoCaptureScreen(
                         }
                     )
                     Text("Автокадр объекта", fontSize = 12.sp)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(
-                        checked = compatShot,
-                        onCheckedChange = {
-                            compatShot = it
-                            ru.kovtun.salemaker.data.Util.saveSetting(
-                                context, "photo_compat_shot", if (it) "1" else "0"
-                            )
-                        }
-                    )
-                    Text("Съёмка с экрана (совместимость)", fontSize = 12.sp)
                 }
                 }
 

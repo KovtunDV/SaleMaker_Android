@@ -200,7 +200,12 @@ fun ScannerScreen(
     val ocrRef = remember { AtomicBoolean(ocrMode) }
     // режим «штрихкод по тапу» и граница текущего цикла чтения
     val barcodeTapRef = remember { AtomicBoolean(barcodeTap) }
+    // флаг «режим текста» для обработчиков, созданных один раз (жест по превью)
+    LaunchedEffect(ocrMode) { ocrRef.set(ocrMode) }
     val cycleUntil = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // тап по превью: обработчик создаётся один раз, поэтому режим определяем в LaunchedEffect,
+    // где значения состояния всегда актуальны
+    var tapRequest by remember { mutableStateOf(0) }
     val textRecognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val providerRef = remember { arrayOfNulls<ProcessCameraProvider>(1) }
@@ -362,6 +367,7 @@ fun ScannerScreen(
         recognizeBitmap(bmp)
     }
 
+
     fun captureText() {
         val capture = useCases[2] as? ImageCapture
         if (capture == null) {
@@ -386,6 +392,22 @@ fun ScannerScreen(
                 }
             }
         )
+    }
+
+    // тап по превью: запуск распознавания строки или цикла чтения штрихкода
+    LaunchedEffect(tapRequest) {
+        if (tapRequest == 0) return@LaunchedEffect
+        if (ocrMode) {
+            scanActive = true              // узнаём строку — линия бежит
+            captureText()
+        } else {
+            result = null
+            resultFormat = ""
+            // «штрихкод по тапу»: тап запускает ограниченный цикл чтения
+            if (barcodeTap) cycleUntil.set(System.currentTimeMillis() + 6000L)
+            paused.set(false)
+            scanActive = true              // считывание началось
+        }
     }
 
 
@@ -477,21 +499,7 @@ fun ScannerScreen(
                                 val dy = event.y - downY
                                 val quick = System.currentTimeMillis() - downAt < 500
                                 if (quick && dx * dx + dy * dy < 24f * 24f) {
-                                    if (ocrMode) {
-                                        scanActive = true          // узнаём строку — линия бежит
-                                        captureText()
-                                    } else {
-                                        if (result != null) {
-                                            result = null
-                                            resultFormat = ""
-                                        }
-                                        // «штрихкод по тапу»: тап запускает ограниченный цикл чтения
-                                        if (barcodeTapRef.get()) {
-                                            cycleUntil.set(System.currentTimeMillis() + 6000L)
-                                        }
-                                        paused.set(false)
-                                        scanActive = true              // считывание началось
-                                    }
+                                    tapRequest++          // режим определит LaunchedEffect
                                 }
                             }
                             multi = false; lastDist = 0f
@@ -1526,7 +1534,7 @@ private fun ModeSelector(mode: String, onMode: (String) -> Unit, modifier: Modif
     }
     Box(modifier) {
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("РЕЖИМ: $title ▾", fontSize = 11.sp, maxLines = 1)
+            Text("$title ▾", fontSize = 11.sp, maxLines = 1)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             listOf(

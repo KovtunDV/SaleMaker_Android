@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,11 +57,15 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -76,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -1310,6 +1318,7 @@ private fun uprightRegion(
  * по Enter от сканера (настройка запоминается).
  */
 @Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 private fun ExternalScannerPanel(
     history: List<ScanItem>,
     autoEnter: Boolean,
@@ -1320,8 +1329,20 @@ private fun ExternalScannerPanel(
 ) {
     var text by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf("Ожидание значения от внешнего сканера") }
+    // клавиатура открыта вручную (двойной тап) — автоприём по паузе не срабатывает
+    var manualInput by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+
+    /** Поле снова активно для внешнего сканера, экранная клавиатура при этом скрыта. */
+    fun refocus(delayMs: Long = 80) {
+        scope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            runCatching { focus.requestFocus() }
+            keyboard?.hide()
+        }
+    }
 
     fun accept() {
         val value = text.trim()
@@ -1332,13 +1353,23 @@ private fun ExternalScannerPanel(
         text = ""
         hint = "Принято: $value"
         onValue(value)
+        // после приёма значения поле должно быть готово к следующему сканированию
+        refocus()
     }
 
-    // поле сразу активно (внешний сканер «печатает» прямо в него), экранная клавиатура скрыта
-    LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
-        keyboard?.hide()
+    // поле активно сразу (внешний сканер «печатает» прямо в него), клавиатура при этом скрыта
+    LaunchedEffect(Unit) { refocus(delayMs = 150) }
+
+    // автоприём по паузе: внешний сканер присылает значение целиком и замолкает.
+    // Работает только при включённом «Авто Enter» и если клавиатуру не открывали вручную
+    // (ручной ввод принимается по Enter или кнопкой «ПРИНЯТЬ»).
+    LaunchedEffect(text, autoEnter, manualInput) {
+        if (!autoEnter || manualInput) return@LaunchedEffect
+        if (text.isBlank()) return@LaunchedEffect
+        kotlinx.coroutines.delay(600)
+        if (text.isNotBlank()) accept()
     }
+
 
     Column(
         Modifier
@@ -1346,8 +1377,17 @@ private fun ExternalScannerPanel(
             .background(Color.Black)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            // Enter от внешнего сканера ловим на уровне панели: поле ввода его «съедает»
+            .onPreviewKeyEvent { event ->
+                val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (enter && event.type == KeyEventType.KeyDown) {
+                    if (autoEnter) accept()
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         Text("ВНЕШНИЙ СКАНЕР", color = Color(0xFF7CFFC4), fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Text(
@@ -1377,17 +1417,25 @@ private fun ExternalScannerPanel(
 
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = { raw ->
+                // внешний сканер присылает значение с переводом строки: Enter = «принять»
+                if (raw.any { it == '\n' || it == '\r' }) {
+                    text = raw.filterNot { it == '\n' || it == '\r' }
+                    if (autoEnter) accept()
+                } else {
+                    text = raw
+                }
+            },
             label = { Text("Значение", fontSize = 12.sp) },
-            placeholder = { Text("Отсканируйте или введите", fontSize = 12.sp) },
-            singleLine = true,
-            textStyle = TextStyle(color = Color(0xFF7CFFC4), fontSize = 20.sp, fontWeight = FontWeight.Bold),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            // клавиатуру при активации поля не показываем — только по двойному тапу
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, showKeyboardOnFocus = false),
             keyboardActions = KeyboardActions(onDone = { if (autoEnter) accept() }),
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focus)
-                .onKeyEvent { event ->
+                .onFocusChanged { if (it.isFocused) keyboard?.hide() }
+                // Enter ловим до обработки полем, иначе в текст попадёт перевод строки
+                .onPreviewKeyEvent { event ->
                     val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
                     if (enter && event.type == KeyEventType.KeyDown) {
                         if (autoEnter) accept()
@@ -1396,7 +1444,12 @@ private fun ExternalScannerPanel(
                         false
                     }
                 }
-                .clickable { keyboard?.show() }
+                // двойной тап по полю — показать экранную клавиатуру (ручной ввод)
+                // одиночный тап по полю клавиатуру НЕ открывает; только двойной тап
+                .doubleTapOnlyKeyboard {
+                    manualInput = true
+                    keyboard?.show()
+                }
         )
         Text(hint, color = Color(0xFF9FB2C8), fontSize = 10.sp)
 
@@ -1447,3 +1500,29 @@ private fun ModeSelector(mode: String, onMode: (String) -> Unit, modifier: Modif
     }
 }
 
+/**
+ * Одиночный тап по полю поглощается (системная клавиатура не открывается),
+ * двойной тап вызывает [onDoubleTap] — там показываем клавиатуру для ручного ввода.
+ */
+private fun Modifier.doubleTapOnlyKeyboard(onDoubleTap: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        var lastPress = 0L
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            when (event.type) {
+                PointerEventType.Press -> {
+                    event.changes.forEach { it.consume() }
+                    val now = System.currentTimeMillis()
+                    if (now - lastPress in 1..400) {
+                        lastPress = 0L
+                        onDoubleTap()
+                    } else {
+                        lastPress = now
+                    }
+                }
+                PointerEventType.Release -> event.changes.forEach { it.consume() }
+                else -> Unit
+            }
+        }
+    }
+}

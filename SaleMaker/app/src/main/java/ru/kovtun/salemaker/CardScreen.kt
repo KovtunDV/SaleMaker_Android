@@ -45,6 +45,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -124,6 +127,9 @@ fun CardScreen(
     )
     var savedSnapshot by remember { mutableStateOf(snapshotOf(rec)) }
     var showUnsaved by remember { mutableStateOf(false) }
+    // существующая запись: серийный номер не редактируется (только удаление записи)
+    val isNew = recordId == null
+    var serialLocked by remember { mutableStateOf(false) }
     var templateNotice by remember { mutableStateOf<String?>(null) }
     var cameraFacing by remember {
         mutableStateOf(Util.settings(context)["photo_camera_facing"]?.toIntOrNull() ?: 0)  // 0 — основная
@@ -358,16 +364,24 @@ fun CardScreen(
             Modifier.fillMaxSize().padding(pad).padding(12.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // серийный номер: в созданной записи не редактируется — только двойной тап
+            // показывает предупреждение (изменить нельзя, можно только удалить запись)
             OutlinedTextField(
                 value = rec.serial,
-                onValueChange = { rec = rec.copy(serial = it); errors = emptyList() },
+                onValueChange = { if (isNew) { rec = rec.copy(serial = it); errors = emptyList() } },
                 label = { Text("Серийный номер *") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                readOnly = !isNew,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isNew) Modifier else Modifier.onDoubleTapOnly { serialLocked = true })
             )
-            OutlinedButton(onClick = onScanSerial, modifier = Modifier.fillMaxWidth()) {
-                Text("Сканировать номер")
+            if (isNew) {
+                OutlinedButton(onClick = onScanSerial, modifier = Modifier.fillMaxWidth()) {
+                    Text("Сканировать номер")
+                }
             }
+
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Тип оборудования", fontSize = 13.sp, color = Color(0xFF8FA6C4), modifier = Modifier.weight(1f))
@@ -635,6 +649,28 @@ fun CardScreen(
         )
     }
 
+    // попытка изменить серийный номер созданной записи
+    if (serialLocked) {
+        AlertDialog(
+            onDismissRequest = { serialLocked = false },
+            title = { Text("Серийный номер", fontSize = 16.sp) },
+            text = {
+                Text(
+                    "Запрещено изменять серийный номер в созданной записи, только удаление.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    serialLocked = false
+                    if (recordId != null) showDelete = true
+                }) { Text("Удалить запись", color = Color(0xFFFF8A95)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { serialLocked = false }) { Text("Закрыть") }
+            }
+        )
+    }
     if (showTypePicker) {
         val types = config?.equipmentTypes?.ifEmpty { config.checklists.keys.toList() } ?: emptyList()
         AlertDialog(
@@ -1109,4 +1145,26 @@ private fun validate(
         }
     }
     return out
+}
+
+/**
+ * Двойной тап, который не мешает полю ввода: событие наблюдается в первой фазе
+ * и не поглощается, поэтому поле остаётся доступным как обычно.
+ */
+private fun Modifier.onDoubleTapOnly(onDoubleTap: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        var lastPress = 0L
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Press) {
+                val now = System.currentTimeMillis()
+                if (now - lastPress in 1..400) {
+                    lastPress = 0L
+                    onDoubleTap()
+                } else {
+                    lastPress = now
+                }
+            }
+        }
+    }
 }

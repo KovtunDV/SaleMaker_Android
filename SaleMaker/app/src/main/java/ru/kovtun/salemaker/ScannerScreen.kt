@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,7 +46,21 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,7 +125,12 @@ fun ScannerScreen(
     var torch by remember { mutableStateOf(false) }
     // выбранный режим сканера запоминается и восстанавливается при каждом открытии
     val scanPrefs = remember { Util.settings(context) }
-    var ocrMode by remember { mutableStateOf(scanPrefs["scan_mode"] == "1") }
+    // режим сканера запоминается: 0 — штрихкод, 1 — текст (OCR), 2 — внешний сканер
+    var mode by remember { mutableStateOf(scanPrefs["scan_mode"] ?: MODE_BARCODE) }
+    val ocrMode = mode == MODE_TEXT
+    val external = mode == MODE_EXTERNAL
+    // внешний сканер: «авто Enter» — значение принимается по Enter от устройства (запоминается)
+    var autoEnter by remember { mutableStateOf(scanPrefs["scan_auto_enter"] != "0") }
     // цикл считывания штрихкода начинается по тапу (как снимок в режиме «Текст»)
     val barcodeTap = scanPrefs["scan_barcode_tap"] == "1"
     var lensFacing by remember {
@@ -180,11 +201,18 @@ fun ScannerScreen(
         }
     }
 
-    // привязка use case: в штрихкодах обязателен анализатор, в тексте — снимок
-    LaunchedEffect(lensFacing, ocrMode, providerReady) {
-        if (providerReady == 0) return@LaunchedEffect
+    // привязка use case: в штрихкодах обязателен анализатор, в тексте — снимок,
+    // во «внешнем» режиме камера не используется вовсе
+    LaunchedEffect(lensFacing, mode, providerReady) {
         val provider = providerRef[0] ?: return@LaunchedEffect
+        if (providerReady == 0) return@LaunchedEffect
         val preview = useCases[0] as? Preview ?: return@LaunchedEffect
+        if (mode == MODE_EXTERNAL) {
+            runCatching { provider.unbindAll() }
+            camera = null
+            boundInfo = "внешний сканер: камера выключена"
+            return@LaunchedEffect
+        }
         val analysis = useCases[1] as? ImageAnalysis
         val capture = useCases[2] as? ImageCapture
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
@@ -304,6 +332,31 @@ fun ScannerScreen(
                 }
             }
         )
+    }
+
+    // внешний сканер: камера выключена, работаем только с клавиатурой
+    if (external) {
+        ExternalScannerPanel(
+            history = history,
+            autoEnter = autoEnter,
+            onAutoEnter = { on ->
+                autoEnter = on
+                Util.saveSetting(context, "scan_auto_enter", if (on) "1" else "0")
+            },
+            onMode = { value ->
+                mode = value
+                Util.saveSetting(context, "scan_mode", value)
+                ocrRef.set(value == MODE_TEXT)
+                paused.set(value == MODE_BARCODE && barcodeTap)
+                scanActive = value == MODE_BARCODE && !barcodeTap
+            },
+            onValue = { value ->
+                history = pushHistory(context, value, "Внешний")
+                onAccept(value)
+            },
+            onCancel = onCancel,
+        )
+        return
     }
 
     if (!cameraGranted) {
@@ -592,19 +645,34 @@ fun ScannerScreen(
             // верхняя панель: режим, свет, камера
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            ocrMode = !ocrMode
-                            ocrRef.set(ocrMode)
-                            Util.saveSetting(context, "scan_mode", if (ocrMode) "1" else "0")
+                    // три режима: штрихкод, текст (OCR) и внешний сканер
+                    listOf(
+                        MODE_BARCODE to "ШТРИХКОД",
+                        MODE_TEXT to "ТЕКСТ",
+                        MODE_EXTERNAL to "ВНЕШНИЙ",
+                    ).forEach { (value, title) ->
+                        val selected = mode == value
+                        val onClick = {
+                            mode = value
+                            Util.saveSetting(context, "scan_mode", value)
                             result = null
                             resultFormat = ""
+                            ocrRef.set(value == MODE_TEXT)
                             // в режиме «по тапу» после переключения ждём тап
-                            paused.set(!ocrMode && barcodeTap)
-                            scanActive = !ocrMode && !barcodeTap
-                        },
-                        modifier = Modifier.weight(1.1f)
-                    ) { Text(if (ocrMode) "ТЕКСТ" else "ШТРИХКОД", fontSize = 11.sp) }
+                            paused.set(value == MODE_BARCODE && barcodeTap)
+                            scanActive = value == MODE_BARCODE && !barcodeTap
+                        }
+                        if (selected) {
+                            Button(onClick = onClick, modifier = Modifier.weight(1f)) {
+                                Text(title, fontSize = 11.sp)
+                            }
+                        } else {
+                            OutlinedButton(onClick = onClick, modifier = Modifier.weight(1f)) {
+                                Text(title, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = {
                             torch = !torch
@@ -872,6 +940,11 @@ fun ScannerScreen(
 }
 
 // ------------------------------------------------------------------ утилиты
+
+/** Режимы сканера: значение хранится в настройке `scan_mode`. */
+private const val MODE_BARCODE = "0"
+private const val MODE_TEXT = "1"
+private const val MODE_EXTERNAL = "2"
 
 private data class ScanItem(val value: String, val format: String, val ts: Long) {
     val date: String
@@ -1203,3 +1276,130 @@ private fun uprightRegion(
         (toV(f[3]) * uprightH).toInt(),
     )
 }
+
+/**
+ * Внешний сканер: камера не используется, значения приходят с устройства,
+ * подключённого как клавиатура (USB/Bluetooth). Поле ввода активно для клавиатуры,
+ * экранная клавиатура скрыта, но открывается тапом по полю. Ранее введённые значения
+ * поднимаются вверх списком мелким шрифтом. «Авто Enter» принимает значение сразу
+ * по Enter от сканера (настройка запоминается).
+ */
+@Composable
+private fun ExternalScannerPanel(
+    history: List<ScanItem>,
+    autoEnter: Boolean,
+    onAutoEnter: (Boolean) -> Unit,
+    onValue: (String) -> Unit,
+    onMode: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf("Ожидание значения от внешнего сканера") }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun accept() {
+        val value = text.trim()
+        if (value.isEmpty()) {
+            hint = "Поле пустое — отсканируйте или введите значение"
+            return
+        }
+        text = ""
+        hint = "Принято: $value"
+        onValue(value)
+    }
+
+    // поле сразу активно (внешний сканер «печатает» прямо в него), экранная клавиатура скрыта
+    LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        keyboard?.hide()
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("ВНЕШНИЙ СКАНЕР", color = Color(0xFF7CFFC4), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Камера выключена. Сканер подключается как клавиатура (USB/Bluetooth): " +
+                "значение приходит в поле ввода.",
+            color = Color(0xFF9FB2C8), fontSize = 11.sp
+        )
+        // переключение режимов доступно и здесь, иначе из «внешнего» не выйти
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                MODE_BARCODE to "ШТРИХКОД",
+                MODE_TEXT to "ТЕКСТ",
+                MODE_EXTERNAL to "ВНЕШНИЙ",
+            ).forEach { (value, title) ->
+                OutlinedButton(
+                    onClick = { onMode(value) },
+                    modifier = Modifier.weight(1f),
+                    enabled = value != MODE_EXTERNAL
+                ) { Text(title, fontSize = 11.sp) }
+            }
+        }
+
+        // ранее введённые значения — поднимаются вверх мелким шрифтом
+        if (history.isEmpty()) {
+            Text("Ранее введённых значений нет", color = Color(0xFF6F8598), fontSize = 11.sp)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Ранее принято:", color = Color(0xFF6F8598), fontSize = 10.sp)
+                history.take(8).forEach { item ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(item.value, color = Color(0xFF9FD8C0), fontSize = 11.sp, maxLines = 1)
+                        Text(item.date, color = Color(0xFF6F8598), fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text("Значение", fontSize = 12.sp) },
+            placeholder = { Text("Отсканируйте или введите", fontSize = 12.sp) },
+            singleLine = true,
+            textStyle = TextStyle(color = Color(0xFF7CFFC4), fontSize = 20.sp, fontWeight = FontWeight.Bold),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (autoEnter) accept() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focus)
+                .onKeyEvent { event ->
+                    val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                    if (enter && event.type == KeyEventType.KeyDown) {
+                        if (autoEnter) accept()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable { keyboard?.show() }
+        )
+        Text(hint, color = Color(0xFF9FB2C8), fontSize = 10.sp)
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = autoEnter, onCheckedChange = onAutoEnter)
+            Text("Авто Enter (принимать сразу по Enter)", color = Color(0xFFDDEEFF), fontSize = 12.sp)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { accept() }, modifier = Modifier.weight(1f)) {
+                Text("ПРИНЯТЬ", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                Text("Отмена", fontSize = 12.sp)
+            }
+        }
+    }
+}
+

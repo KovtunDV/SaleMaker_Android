@@ -1,5 +1,6 @@
 package ru.kovtun.salemaker
 
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,6 +45,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.foundation.text.KeyboardActions
@@ -98,6 +101,11 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+/** Режимы сканера: значение хранится в настройке `scan_mode`. */
+private const val MODE_BARCODE = "0"
+private const val MODE_TEXT = "1"
+private const val MODE_EXTERNAL = "2"
 
 /**
  * Сканер: CameraX + ML Kit (офлайн).
@@ -645,14 +653,10 @@ fun ScannerScreen(
             // верхняя панель: режим, свет, камера
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // три режима: штрихкод, текст (OCR) и внешний сканер
-                    listOf(
-                        MODE_BARCODE to "ШТРИХКОД",
-                        MODE_TEXT to "ТЕКСТ",
-                        MODE_EXTERNAL to "ВНЕШНИЙ",
-                    ).forEach { (value, title) ->
-                        val selected = mode == value
-                        val onClick = {
+                    // один переключатель режима: штрихкод, текст (OCR), внешний сканер
+                    ModeSelector(
+                        mode = mode,
+                        onMode = { value ->
                             mode = value
                             Util.saveSetting(context, "scan_mode", value)
                             result = null
@@ -661,17 +665,10 @@ fun ScannerScreen(
                             // в режиме «по тапу» после переключения ждём тап
                             paused.set(value == MODE_BARCODE && barcodeTap)
                             scanActive = value == MODE_BARCODE && !barcodeTap
-                        }
-                        if (selected) {
-                            Button(onClick = onClick, modifier = Modifier.weight(1f)) {
-                                Text(title, fontSize = 11.sp)
-                            }
-                        } else {
-                            OutlinedButton(onClick = onClick, modifier = Modifier.weight(1f)) {
-                                Text(title, fontSize = 11.sp)
-                            }
-                        }
-                    }
+                        },
+                        modifier = Modifier.weight(1.1f)
+                    )
+
 
                     OutlinedButton(
                         onClick = {
@@ -744,6 +741,39 @@ fun ScannerScreen(
                         color = Color(0xFFFFC46B), fontSize = 12.sp,
                         modifier = Modifier.background(Color(0x99000000)).padding(6.dp)
                     )
+                }
+            }
+
+            // режим «текст»: ранее отсканированные значения — самые свежие внизу,
+            // тап по строке возвращает значение в поле ввода
+            if (ocrMode && result == null && history.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xAA000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "Ранее отсканировано · тап — в поле",
+                        color = Color(0xFF9FB2C8), fontSize = 9.sp
+                    )
+                    history.take(5).reversed().forEach { item ->
+                        Text(
+                            item.value,
+                            color = Color(0xFF9FD8C0),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    result = item.value
+                                    resultFormat = item.format
+                                    paused.set(true)
+                                    scanActive = false
+                                }
+                                .padding(vertical = 1.dp)
+                        )
+                    }
                 }
             }
 
@@ -940,11 +970,6 @@ fun ScannerScreen(
 }
 
 // ------------------------------------------------------------------ утилиты
-
-/** Режимы сканера: значение хранится в настройке `scan_mode`. */
-private const val MODE_BARCODE = "0"
-private const val MODE_TEXT = "1"
-private const val MODE_EXTERNAL = "2"
 
 private data class ScanItem(val value: String, val format: String, val ts: Long) {
     val date: String
@@ -1331,19 +1356,7 @@ private fun ExternalScannerPanel(
             color = Color(0xFF9FB2C8), fontSize = 11.sp
         )
         // переключение режимов доступно и здесь, иначе из «внешнего» не выйти
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(
-                MODE_BARCODE to "ШТРИХКОД",
-                MODE_TEXT to "ТЕКСТ",
-                MODE_EXTERNAL to "ВНЕШНИЙ",
-            ).forEach { (value, title) ->
-                OutlinedButton(
-                    onClick = { onMode(value) },
-                    modifier = Modifier.weight(1f),
-                    enabled = value != MODE_EXTERNAL
-                ) { Text(title, fontSize = 11.sp) }
-            }
-        }
+        ModeSelector(mode = MODE_EXTERNAL, onMode = onMode, modifier = Modifier.fillMaxWidth())
 
         // ранее введённые значения — поднимаются вверх мелким шрифтом
         if (history.isEmpty()) {
@@ -1398,6 +1411,37 @@ private fun ExternalScannerPanel(
             }
             OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
                 Text("Отмена", fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+/** Кнопка режима сканера с выпадающим списком: одна кнопка вместо трёх. */
+@Composable
+private fun ModeSelector(mode: String, onMode: (String) -> Unit, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    val title = when (mode) {
+        MODE_TEXT -> "ТЕКСТ"
+        MODE_EXTERNAL -> "ВНЕШНИЙ"
+        else -> "ШТРИХКОД"
+    }
+    Box(modifier) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("РЕЖИМ: $title ▾", fontSize = 11.sp, maxLines = 1)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            listOf(
+                MODE_BARCODE to "Штрихкод",
+                MODE_TEXT to "Текст (OCR)",
+                MODE_EXTERNAL to "Внешний сканер",
+            ).forEach { (value, label) ->
+                DropdownMenuItem(
+                    text = { Text(label, fontSize = 12.sp) },
+                    onClick = {
+                        expanded = false
+                        onMode(value)
+                    }
+                )
             }
         }
     }

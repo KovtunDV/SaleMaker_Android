@@ -205,6 +205,8 @@ fun ScannerScreen(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val providerRef = remember { arrayOfNulls<ProcessCameraProvider>(1) }
     val useCases = remember { arrayOfNulls<Any>(3) }
+    // кадр превью — запасной путь, если ImageCapture на устройстве не работает (Urovo и др.)
+    val previewViewRef = remember { arrayOfNulls<androidx.camera.view.PreviewView>(1) }
     var providerReady by remember { mutableStateOf(0) }
     val frameCounter = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     val codesCounter = remember { java.util.concurrent.atomic.AtomicInteger(0) }
@@ -324,11 +326,47 @@ fun ScannerScreen(
             }
     }
 
+    /** Распознаёт строку по готовому растру (запасной путь, когда снимок недоступен). */
+    fun recognizeBitmap(bitmap: Bitmap) {
+        val dm = context.resources.displayMetrics
+        val crop = cropForOcr(bitmap, regionRef.get(), dm.widthPixels, dm.heightPixels)
+        val extras = Util.settings(context)["scan_extra_chars"] ?: "-"
+        textRecognizer.process(InputImage.fromBitmap(crop, 0))
+            .addOnSuccessListener { text ->
+                val best = pickSerialLine(text, crop.height, extras)
+                if (best == null) {
+                    Toast.makeText(context, "Строка не распознана — наведите красную линию на номер", Toast.LENGTH_SHORT).show()
+                } else {
+                    paused.set(true)
+                    if (Util.settings(context)["sound_scanner"] != "0") beep()
+                    result = best
+                    resultFormat = "Текст"
+                    history = pushHistory(context, best, "Текст")
+                }
+            }
+            .addOnFailureListener {
+                Log.w("SaleMaker", "ocr failed", it)
+                Toast.makeText(context, "Ошибка распознавания", Toast.LENGTH_SHORT).show()
+            }
+            .addOnCompleteListener { scanActive = false }
+    }
+
+    /** Запасной снимок: берём кадр из превью (для устройств, где ImageCapture не работает). */
+    fun captureFromPreview() {
+        val bmp = previewViewRef[0]?.bitmap
+        if (bmp == null) {
+            scanActive = false
+            Toast.makeText(context, "Не удалось сделать снимок", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recognizeBitmap(bmp)
+    }
+
     fun captureText() {
         val capture = useCases[2] as? ImageCapture
         if (capture == null) {
-            scanActive = false
-            Toast.makeText(context, "Камера ещё не готова", Toast.LENGTH_SHORT).show()
+            // анализатор есть, а снимка нет — распознаём кадр превью
+            captureFromPreview()
             return
         }
         val file = File(context.cacheDir, "ocr_${System.currentTimeMillis()}.jpg")
@@ -342,13 +380,14 @@ fun ScannerScreen(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    Log.w("SaleMaker", "capture failed", exception)
-                    scanActive = false
-                    Toast.makeText(context, "Не удалось сделать снимок", Toast.LENGTH_SHORT).show()
+                    // на части устройств (Urovo и др.) снимок недоступен — распознаём кадр превью
+                    Log.w("SaleMaker", "capture failed, using preview frame", exception)
+                    captureFromPreview()
                 }
             }
         )
     }
+
 
     // внешний сканер: камера выключена, работаем только с клавиатурой
     if (external) {
@@ -400,6 +439,7 @@ fun ScannerScreen(
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
+                previewViewRef[0] = previewView
 
                 var downX = 0f
                 var downY = 0f
@@ -979,6 +1019,16 @@ fun ScannerScreen(
 
 // ------------------------------------------------------------------ утилиты
 
+/** Все значения, принятые в режиме «внешний сканер» за время работы приложения (без дедупликации). */
+private object ScanLog {
+    private val items = mutableListOf<ScanItem>()
+    @Synchronized fun add(value: String) {
+        items.add(ScanItem(value, "Внешний", System.currentTimeMillis()))
+        while (items.size > 200) items.removeAt(0)
+    }
+    @Synchronized fun all(): List<ScanItem> = items.toList()
+}
+
 private data class ScanItem(val value: String, val format: String, val ts: Long) {
     val date: String
         get() = SimpleDateFormat("dd.MM HH:mm", Locale("ru")).format(Date(ts))
@@ -1332,6 +1382,9 @@ private fun ExternalScannerPanel(
     // клавиатура открыта вручную (двойной тап) — автоприём по паузе не срабатывает
     var manualInput by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+    // список всех принятых значений (без дедупликации), переживает пересоздание экрана
+    var scanned by remember { mutableStateOf(ScanLog.all()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
 
@@ -1351,7 +1404,10 @@ private fun ExternalScannerPanel(
             return
         }
         text = ""
+        manualInput = false
         hint = "Принято: $value"
+        ScanLog.add(value)
+        scanned = ScanLog.all()
         onValue(value)
         // после приёма значения поле должно быть готово к следующему сканированию
         refocus()
@@ -1398,22 +1454,45 @@ private fun ExternalScannerPanel(
         // переключение режимов доступно и здесь, иначе из «внешнего» не выйти
         ModeSelector(mode = MODE_EXTERNAL, onMode = onMode, modifier = Modifier.fillMaxWidth())
 
-        // ранее введённые значения — поднимаются вверх мелким шрифтом
-        if (history.isEmpty()) {
+        // все принятые значения: старые сверху, свежие внизу; дубли — красным
+        val shown = if (scanned.isNotEmpty()) scanned else history.reversed()
+        val counts = shown.groupingBy { it.value }.eachCount()
+        if (shown.isEmpty()) {
             Text("Ранее введённых значений нет", color = Color(0xFF6F8598), fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Ранее принято:", color = Color(0xFF6F8598), fontSize = 10.sp)
-                history.take(8).forEach { item ->
+            Text(
+                if (scanned.isNotEmpty()) "Отсканировано (все значения, дубли — красным):"
+                else "Ранее принято:",
+                color = Color(0xFF6F8598), fontSize = 10.sp
+            )
+            LaunchedEffect(shown.size) {
+                if (shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(shown) { item ->
+                    val duplicate = (counts[item.value] ?: 0) > 1
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(item.value, color = Color(0xFF9FD8C0), fontSize = 11.sp, maxLines = 1)
+                        Text(
+                            item.value,
+                            color = if (duplicate) Color(0xFFFF6B6B) else Color(0xFF9FD8C0),
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
                         Text(item.date, color = Color(0xFF6F8598), fontSize = 9.sp)
+                        if (duplicate) {
+                            Text("дубль", color = Color(0xFFFF6B6B), fontSize = 9.sp)
+                        }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.weight(1f))
+
 
         OutlinedTextField(
             value = text,

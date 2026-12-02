@@ -83,6 +83,10 @@ fun PhotoCaptureScreen(
     var autoFrame by remember {
         mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_autoframe"] != "0")
     }
+    // «съёмка с экрана» (совместимость): для устройств, где ImageCapture не работает (Urovo и др.)
+    var compatShot by remember {
+        mutableStateOf(ru.kovtun.salemaker.data.Util.settings(context)["photo_compat_shot"] == "1")
+    }
     var busyMessage by remember { mutableStateOf("СЪЁМКА…") }
 
     var zoomRatio by remember { mutableStateOf(1f) }
@@ -95,6 +99,8 @@ fun PhotoCaptureScreen(
     val providerRef = remember { arrayOfNulls<ProcessCameraProvider>(1) }
     val previewRef = remember { arrayOfNulls<Preview>(1) }
     val captureRef = remember { arrayOfNulls<ImageCapture>(1) }
+    // кадр превью — запасной путь съёмки, если ImageCapture недоступен
+    val previewViewRef = remember { arrayOfNulls<androidx.camera.view.PreviewView>(1) }
     var ready by remember { mutableStateOf(0) }
 
     androidx.activity.compose.BackHandler {
@@ -113,9 +119,44 @@ fun PhotoCaptureScreen(
         zoomRef.set(z)
     }
 
+    /** Снимок с экрана (запасной путь): берёт кадр из превью, без ImageCapture. */
+    fun shootFromPreview() {
+        val bmp = previewViewRef[0]?.bitmap
+        if (bmp == null) {
+            busy = false
+            busyMessage = "СЪЁМКА…"
+            android.widget.Toast.makeText(context, "Кадр недоступен — камера не готова", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        busy = true
+        busyMessage = "ОБРАБОТКА…"
+        Thread {
+            runCatching {
+                outputFile.parentFile?.mkdirs()
+                java.io.FileOutputStream(outputFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+            }
+            val dm = context.resources.displayMetrics
+            val processed = processShot(outputFile, aspect, autoFrame, dm.widthPixels, dm.heightPixels)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                busy = false
+                busyMessage = "СЪЁМКА…"
+                if (processed != null && processed.exists() && processed.length() > 0) {
+                    captured = processed
+                }
+            }
+        }.start()
+    }
+
     /** Снимок: вызывается кнопкой «СНИМОК» и тапом по кадру. */
     fun takeShot() {
         if (busy || captured != null) return
+        // совместимость: сразу снимаем кадр, который видит пользователь
+        if (compatShot || captureRef[0] == null) {
+            shootFromPreview()
+            return
+        }
         val capture = captureRef[0] ?: return
         busy = true
         if (ru.kovtun.salemaker.data.Util.settings(context)["sound_camera"] != "0") runCatching {
@@ -139,6 +180,7 @@ fun PhotoCaptureScreen(
                         )
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
                             busy = false
+                            busyMessage = "СЪЁМКА…"
                             if (processed != null && processed.exists() && processed.length() > 0) {
                                 captured = processed
                             }
@@ -147,7 +189,11 @@ fun PhotoCaptureScreen(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    // на части устройств (Urovo и др.) ImageCapture не работает — берём кадр превью
+                    android.util.Log.w("SaleMaker", "ImageCapture failed, using preview frame", exception)
                     busy = false
+                    busyMessage = "СЪЁМКА…"
+                    shootFromPreview()
                 }
             }
         )
@@ -176,6 +222,24 @@ fun PhotoCaptureScreen(
         camera = runCatching {
             provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
         }.getOrNull()
+        // если выбранный объектив не привязывается (бывает на промышленных ТСД) — пробуем другой
+        if (camera == null) {
+            val other = if (lens == CameraSelector.LENS_FACING_BACK)
+                CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            val selector2 = CameraSelector.Builder().requireLensFacing(other).build()
+            camera = runCatching {
+                provider.bindToLifecycle(lifecycleOwner, selector2, preview, capture)
+            }.getOrNull()
+            if (camera != null) {
+                android.widget.Toast.makeText(
+                    context,
+                    if (other == CameraSelector.LENS_FACING_FRONT)
+                        "Основная камера недоступна — включена фронтальная"
+                    else "Фронтальная камера недоступна — включена основная",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         torch = false
         zoomRatio = 1f
         zoomRef.set(1f)
@@ -188,6 +252,7 @@ fun PhotoCaptureScreen(
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
+                previewViewRef[0] = view
                 var lastDist = 0f
                 var downAt = 0L
                 var downX = 0f
@@ -351,6 +416,18 @@ fun PhotoCaptureScreen(
                         }
                     )
                     Text("Автокадр объекта", fontSize = 12.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(
+                        checked = compatShot,
+                        onCheckedChange = {
+                            compatShot = it
+                            ru.kovtun.salemaker.data.Util.saveSetting(
+                                context, "photo_compat_shot", if (it) "1" else "0"
+                            )
+                        }
+                    )
+                    Text("Съёмка с экрана (совместимость)", fontSize = 12.sp)
                 }
                 }
 

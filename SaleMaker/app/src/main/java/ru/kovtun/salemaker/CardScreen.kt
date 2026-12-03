@@ -375,6 +375,11 @@ fun CardScreen(
             return
         }
         // сохраняем как есть, проверка заполненности — уже после сохранения
+        // если наименование не заполнено — берём из справочника («Наименование в РИТА»)
+        if (rec.name.isBlank() && rec.serial.isNotBlank() && regId.isNotBlank()) {
+            val refName = store.findReference(regId, rec.serial, true).firstOrNull()?.name.orEmpty()
+            if (refName.isNotBlank()) rec = rec.copy(name = refName)
+        }
         rec = rec.copy(updatedAt = System.currentTimeMillis())
         store.saveRecord(rec)
         store.log("record", "Сохранена запись ${rec.serial}")
@@ -432,11 +437,16 @@ fun CardScreen(
                 }
             }
 
-            if (rec.name.isNotBlank()) Text(rec.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             val refInfo = remember(rec.serial, kit?.id) {
                 if (rec.serial.isBlank() || kit == null) emptyList()
                 else store.findReference(kit.id, rec.serial, true)
             }.firstOrNull()
+            // наименование оборудования — из справочника (колонка «Наименование в РИТА»),
+            // если в справочнике пусто — из самой записи
+            val equipmentName = refInfo?.name?.takeIf { it.isNotBlank() } ?: rec.name
+            if (equipmentName.isNotBlank()) {
+                Text(equipmentName, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
             refInfo?.let { r ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (r.cost.isNotBlank()) Text("Остаточная стоимость: ${r.cost}", fontSize = 12.sp, color = Color(0xFF8FA6C4))

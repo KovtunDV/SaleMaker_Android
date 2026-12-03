@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -21,7 +20,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,28 +28,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.launch
-import ru.kovtun.salemaker.data.KitImporter
+import ru.kovtun.salemaker.data.ImportException
 import ru.kovtun.salemaker.data.KitInfo
 import ru.kovtun.salemaker.data.KitLog
+import ru.kovtun.salemaker.data.PackageImport
 import ru.kovtun.salemaker.data.Store
-import ru.kovtun.salemaker.data.Util
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-private val KIT_MUTED = Color(0xFF8FA6C4)
+private val IMP_MUTED = Color(0xFF8FA6C4)
+private val IMP_OK = Color(0xFF7CFFC4)
+private val IMP_ERR = Color(0xFFFF6B6B)
 
 /**
- * Приём пакета АПК: выбор ZIP, проверка, диалог приёмки, отчёт, протоколы.
- *
- * Используется на вкладке «Приём пакетов» в настройках (главный экран оставлен
- * только с состоянием комплекта).
+ * Приём пакетов (схема 1.0, без manifest):
+ *  - «Обновление служебных справочников» — service_update*.zip;
+ *  - «Справочник оборудования» — spr_obor.zip;
+ *  - «Произвольная таблица» — любой .xlsx/.csv в базу как таблица «Сбора данных».
  */
 @Composable
 fun KitImportPane(
@@ -61,65 +58,71 @@ fun KitImportPane(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val importer = remember { KitImporter(context, store) }
 
-    var progress by remember { mutableStateOf<String?>(null) }
+    var kind by remember { mutableStateOf<PackageImport.Kind?>(null) }
+    var info by remember { mutableStateOf<PackageImport.Info?>(null) }
+    var report by remember { mutableStateOf<PackageImport.Report?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var inspection by remember { mutableStateOf<KitImporter.Inspection?>(null) }
-    var password by remember { mutableStateOf("") }
-    var appendToList by remember { mutableStateOf(false) }
-    var listNameInput by remember { mutableStateOf("") }
-    var report by remember { mutableStateOf<KitImporter.Report?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<String?>(null) }
+    var listName by remember { mutableStateOf("") }
     var logTick by remember { mutableStateOf(0) }
 
-    fun stage(p: KitImporter.Progress): String = if (p.total > 0) "${p.stage}: ${p.done}/${p.total}" else p.stage
-
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = kind ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            progress = "Чтение пакета…"
+            busy = true
             error = null
             report = null
+            progress = "Проверка пакета…"
             try {
-                val info = importer.open(uri) { p -> progress = stage(p) }
-                password = ""
-                appendToList = false
-                listNameInput = info.suggestedListName
-                inspection = info
+                val checked = PackageImport.inspect(context, store, uri, target)
+                info = checked
+                listName = checked.zipName.substringBeforeLast('.')
             } catch (e: Exception) {
                 error = e.message ?: "Ошибка проверки пакета"
             } finally {
+                busy = false
                 progress = null
             }
         }
     }
 
+    fun pick(k: PackageImport.Kind) {
+        kind = k
+        error = null
+        report = null
+        val mime = if (k == PackageImport.Kind.TABLE) arrayOf("*/*") else arrayOf("application/zip", "application/x-zip-compressed", "*/*")
+        picker.launch(mime)
+    }
+
     fun accept() {
-        val info = inspection ?: return
-        if (info.needsPassword && password.isBlank()) {
-            error = "Пакет обезличен: введите транспортный пароль"
-            return
-        }
+        val checked = info ?: return
         scope.launch {
             busy = true
             error = null
-            progress = "Приём пакета…"
+            progress = "Применение пакета…"
             try {
-                val result = importer.apply(
-                    KitImporter.Options(
-                        password = password,
-                        listMode = if (appendToList) KitImporter.ListMode.APPEND else KitImporter.ListMode.NEW,
-                        listName = listNameInput.trim(),
-                    )
-                ) { p -> progress = stage(p) }
-                inspection = null
+                val result = PackageImport.apply(context, store, checked, listName.trim())
                 report = result
-                KitLog.add(context, KitLog.fromReport(result))
+                info = null
+                KitLog.add(
+                    context,
+                    KitLog.Entry(
+                        at = System.currentTimeMillis(),
+                        type = result.kind.label,
+                        kitId = result.kitId,
+                        city = "",
+                        summary = result.summary(),
+                        warnings = result.warnings,
+                        ok = true,
+                    )
+                )
                 logTick++
-                onImported(result.kit)
+                onImported(store.activeKit())
             } catch (e: Exception) {
-                error = e.message ?: "Ошибка импорта"
+                error = e.message ?: "Ошибка применения пакета"
             } finally {
                 busy = false
                 progress = null
@@ -128,178 +131,147 @@ fun KitImportPane(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Приём пакетов", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text("Приём пакетов", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         Text(
-            "ZIP-пакет, полученный из SaleMaker. Пакет проверяется по манифесту и контрольным суммам, " +
-                "затем принимается одной транзакцией.",
-            fontSize = 11.sp, color = KIT_MUTED
+            "Пакеты формирует SaleMaker. Тип определяется по составу ZIP — manifest и контрольные " +
+                "суммы не нужны.",
+            fontSize = 11.sp, color = IMP_MUTED
         )
 
-        if (kit != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Текущий комплект", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        listOfNotNull(
-                            kit.packageLabel.ifBlank { null },
-                            "Справочник: " + if (kit.refEmpty) "${kit.refColumns.size} колонок (без строк)"
-                            else Util.pluralRows(kit.refRows),
-                            "Город: ${kit.city}",
-                            "Комплект: ${kit.kitId}",
-                            kit.dictionaryVersion.ifBlank { null }?.let { "Версия справочника: $it" },
-                            "Принят: " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru")).format(Date(kit.importedAt)),
-                        ).joinToString("\n"),
-                        fontSize = 11.sp, color = KIT_MUTED
-                    )
-                }
-            }
-        } else {
-            Text("Комплект не импортирован — примите ZIP-пакет.", fontSize = 11.sp, color = Color(0xFFFFC46B))
-        }
+        ImportCard(
+            title = "Обновление служебных справочников",
+            subtitle = "service_update*.zip: config.yaml, template.xlsx, reference.xlsx (схема), " +
+                "price_reference.xlsx, checklist_templates.yaml",
+            enabled = !busy,
+            onPick = { pick(PackageImport.Kind.SERVICE_UPDATE) },
+        )
+        ImportCard(
+            title = "Справочник оборудования",
+            subtitle = "spr_obor.zip: spr_obor.xlsx — 6 колонок, заменяет локальный справочник",
+            enabled = !busy,
+            onPick = { pick(PackageImport.Kind.SPR_OBOR) },
+        )
+        ImportCard(
+            title = "Произвольная таблица",
+            subtitle = "любой .xlsx или .csv — сохраняется в базу как таблица «Сбора данных»",
+            enabled = !busy,
+            onPick = { pick(PackageImport.Kind.TABLE) },
+        )
 
-        Button(
-            onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !busy
-        ) { Text(if (kit == null) "Принять пакет АПК" else "Принять новый пакет") }
-
-        progress?.let {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(it, fontSize = 12.sp)
+        if (busy) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.height(18.dp).fillMaxWidth(0.06f), strokeWidth = 2.dp)
+                Text(progress ?: "Обработка…", fontSize = 12.sp, color = IMP_MUTED)
             }
         }
 
         error?.let {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A1520))) {
-                Text(it, Modifier.padding(10.dp), color = Color(0xFFFF9AA8), fontSize = 12.sp)
-            }
+            Text(it, color = IMP_ERR, fontSize = 12.sp)
+            TextButton(onClick = { error = null }) { Text("Скрыть", fontSize = 11.sp) }
         }
 
         report?.let { r ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF10241B))) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF16321F))) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Пакет принят", fontWeight = FontWeight.Bold, color = Color(0xFF7CFFC4))
-                    Text(r.summary(), fontSize = 12.sp)
-                    if (r.listName.isNotBlank()) {
-                        Text(
-                            if (r.listInFolder) "Таблица записана в рабочую папку."
-                            else "Таблица сохранена во внутренней памяти приложения (папка хранения не выбрана).",
-                            fontSize = 10.sp, color = KIT_MUTED
-                        )
-                        Text(
-                            "Открыть можно в «Сбор данных» → «Открыть».",
-                            fontSize = 10.sp, color = KIT_MUTED
-                        )
-                    }
-                    r.warnings.forEach { Text("• $it", fontSize = 10.sp, color = Color(0xFFFFC46B)) }
+                    Text("Пакет принят", color = IMP_OK, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(r.kind.label, fontSize = 12.sp)
+                    Text(r.summary(), fontSize = 12.sp, color = Color(0xFFDDEEFF))
+                    Text(r.zipName, fontSize = 10.sp, color = IMP_MUTED)
                     TextButton(onClick = { report = null }) { Text("Закрыть", fontSize = 11.sp) }
                 }
             }
         }
 
-        // ---- последние протоколы приёма
-        Text("Последние протоколы приёма", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        val entries = remember(logTick, kit?.importedAt) { KitLog.list(context) }
+        Spacer(Modifier.height(4.dp))
+        Text("Протоколы приёма", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        val entries = remember(logTick, report) { KitLog.list(context) }
         if (entries.isEmpty()) {
-            Text("Пока ни один пакет не принимался.", fontSize = 11.sp, color = KIT_MUTED)
+            Text("Пакеты ещё не принимались.", fontSize = 11.sp, color = IMP_MUTED)
         } else {
-            entries.take(8).forEach { entry ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121A26))) {
-                    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(entry.title(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(entry.summary, fontSize = 11.sp)
-                        if (entry.warnings.isNotEmpty()) {
-                            Text(
-                                "предупреждений: ${entry.warnings.size}",
-                                fontSize = 10.sp, color = Color(0xFFFFC46B)
-                            )
-                        }
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                entries.forEach { e ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(e.title(), fontSize = 11.sp, color = if (e.ok) IMP_OK else IMP_ERR)
+                        Text(e.summary, fontSize = 10.sp, color = Color(0xFFDDEEFF))
+                        e.warnings.forEach { w -> Text("· $w", fontSize = 10.sp, color = Color(0xFFFFC46B)) }
                     }
                 }
             }
         }
+
+        kit?.let {
+            Text(
+                "Текущий комплект: ${it.city.ifBlank { "без города" }} · справочник: ${it.refRows} стр.",
+                fontSize = 10.sp, color = IMP_MUTED
+            )
+        }
     }
 
-    // ------------------------------------------------------------ диалог приёмки
-    val info = inspection
-    if (info != null) {
-        val listFile = info.manifest.registry?.file?.ifBlank { "registry.csv" } ?: "registry.csv"
+    info?.let { checked ->
         AlertDialog(
-            onDismissRequest = { if (!busy) { inspection = null; error = null } },
-            title = { Text(info.manifest.typeLabel) },
+            onDismissRequest = { info = null },
+            title = { Text(checked.title, fontSize = 15.sp) },
             text = {
-                Column(
-                    Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    LabelValue("Тип пакета", info.manifest.type.raw)
-                    LabelValue("Комплект", info.manifest.kitId)
-                    if (info.manifest.createdAt.isNotBlank()) {
-                        LabelValue("Собран", info.manifest.createdAt)
-                    }
-                    if (info.manifest.city.isNotBlank()) LabelValue("Город", info.manifest.city)
-                    if (info.manifest.dictionaryVersion.isNotBlank()) {
-                        LabelValue("Версия справочника", info.manifest.dictionaryVersion)
-                    }
-                    LabelValue("Размер", Util.humanBytes(info.bytes))
-                    error?.let {
-                        Text(it, fontSize = 12.sp, color = Color(0xFFFF9AA8), fontWeight = FontWeight.Bold)
-                    }
-
-                    Text("Файлы пакета", fontSize = 12.sp, color = KIT_MUTED)
-                    info.files.forEach { f ->
-                        Text("• ${f.name} (${Util.humanBytes(f.size)})", fontSize = 11.sp)
-                    }
-
-                    if (info.needsPassword) {
-                        Text(
-                            "Пакет обезличен — введите транспортный пароль, чтобы восстановить данные.",
-                            fontSize = 11.sp, color = Color(0xFFFFC46B)
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Транспортный пароль", fontSize = 12.sp) },
-                            singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    val hasList = info.manifest.has(listFile)
-                    if (hasList) {
-                        Text("Произвольный список", fontSize = 12.sp, color = KIT_MUTED)
-                        OutlinedTextField(
-                            value = listNameInput,
-                            onValueChange = { listNameInput = it },
-                            label = { Text("Название таблицы", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = appendToList, onCheckedChange = { appendToList = it })
-                            Text("Дополнить существующую таблицу с этим именем", fontSize = 11.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(checked.zipName, fontSize = 11.sp, color = IMP_MUTED)
+                    when (checked.kind) {
+                        PackageImport.Kind.SERVICE_UPDATE -> {
+                            Text("config.yaml — заменяется", fontSize = 12.sp)
+                            Text("строк шапки шаблона: ${checked.templateHeaders.size}", fontSize = 12.sp)
+                            Text(
+                                "шаблоны моделей: " + if (checked.hasChecklists) "${checked.templates.size}" else "нет файла",
+                                fontSize = 12.sp
+                            )
+                            Text("схема справочника: ${checked.refColumns.size} колонок", fontSize = 12.sp)
+                            Text(
+                                "справочник: " + if (checked.referenceRows > 0)
+                                    "уже есть (${checked.referenceRows} стр.) — не заменяется"
+                                else "пуст — будет создан по схеме",
+                                fontSize = 12.sp
+                            )
+                            Text("справочник цен: ${checked.priceRows.size} строк", fontSize = 12.sp)
                         }
-                    }
-
-                    info.existingList?.let { existing ->
-                        Text(
-                            "Есть таблица «${existing.name}» — можно дополнить её.",
-                            fontSize = 11.sp, color = KIT_MUTED
-                        )
+                        PackageImport.Kind.SPR_OBOR -> {
+                            Text("колонки: ${PackageImport.SPR_COLUMNS.size}", fontSize = 12.sp)
+                            Text("строк справочника: ${checked.sprRows.size}", fontSize = 12.sp)
+                            Text("текущий справочник будет заменён", fontSize = 12.sp, color = Color(0xFFFFC46B))
+                        }
+                        PackageImport.Kind.TABLE -> {
+                            Text("столбцов: ${checked.tableColumns.size}", fontSize = 12.sp)
+                            Text("строк: ${checked.tableRows.size}", fontSize = 12.sp)
+                            OutlinedTextField(
+                                value = listName,
+                                onValueChange = { listName = it },
+                                label = { Text("Имя таблицы", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { accept() }, enabled = !busy) {
-                    Text(if (busy) "Приём…" else "Принять")
-                }
+                TextButton(onClick = { accept() }) { Text("Принять", color = IMP_OK) }
             },
             dismissButton = {
-                TextButton(onClick = { inspection = null; error = null }, enabled = !busy) { Text("Отмена") }
+                TextButton(onClick = { info = null }) { Text("Отмена") }
             }
         )
+    }
+}
+
+@Composable
+private fun ImportCard(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onPick: () -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101B26))) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(subtitle, fontSize = 11.sp, color = IMP_MUTED)
+            Button(onClick = onPick, enabled = enabled) { Text("Выбрать файл", fontSize = 12.sp) }
+        }
     }
 }

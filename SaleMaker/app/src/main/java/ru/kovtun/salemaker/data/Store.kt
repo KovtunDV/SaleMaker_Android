@@ -232,6 +232,31 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** Обновляет активный комплект при приёме пакета (без удаления справочника). */
+    fun updateKit(
+        db: SQLiteDatabase,
+        id: String,
+        configYaml: String,
+        dir: String,
+        rows: Int,
+        packageType: String,
+        packageLabel: String,
+        refColumns: List<String>,
+        refEmpty: Boolean,
+        templateHeaders: List<List<String>>,
+    ) {
+        db.execSQL(
+            "UPDATE kits SET config_yaml = ?, dir = ?, ref_rows = ?, package_type = ?, " +
+                "package_label = ?, ref_columns = ?, ref_empty = ?, template_headers = ?, " +
+                "imported_at = ? WHERE id = ?",
+            arrayOf(
+                configYaml, dir, rows, packageType, packageLabel,
+                JSONArray(refColumns).toString(), if (refEmpty) 1 else 0,
+                headersJson(templateHeaders), System.currentTimeMillis(), id,
+            )
+        )
+    }
+
     fun referenceCount(kit: String): Int =
         readableDatabase.rawQuery("SELECT COUNT(*) FROM ref WHERE kit = ?", arrayOf(kit)).use { c ->
             if (c.moveToNext()) c.getInt(0) else 0

@@ -116,4 +116,17 @@ class PackageImportTest {
         assertThrows(ImportException::class.java) { PackageImport.sprRowsFrom(emptyList()) }
         assertThrows(ImportException::class.java) { PackageImport.priceRowsFrom(emptyList()) }
     }
+
+    @Test
+    fun `имя файла фото шаблона сопоставляется со слотом`() {
+        // типовое имя: <тип>_<модель>_<слот>.jpg
+        assertEquals(2, PackageImport.photoSlot("template_foto/Ноутбук_Latitude 3420_2.jpg", "Ноутбук", "Latitude 3420"))
+        assertEquals(1, PackageImport.photoSlot("Принтер_МФУ_сканер_MX410de_1.png", "Принтер/МФУ/сканер", "MX410de"))
+        assertEquals(3, PackageImport.photoSlot("template_foto/Ноутбук_Latitude 3420_3.JPG", "ноутбук", "latitude 3420"))
+        // чужой шаблон
+        assertEquals(null, PackageImport.photoSlot("template_foto/Ноутбук_Latitude 3420_2.jpg", "Принтер", "MX410de"))
+        // без номера слота
+        assertEquals(null, PackageImport.photoSlot("template_foto/Ноутбук_Latitude 3420.jpg", "Ноутбук", "Latitude 3420"))
+        assertEquals(null, PackageImport.photoSlot("template_foto/x_0.jpg", "Ноутбук", "Latitude 3420"))
+    }
 }

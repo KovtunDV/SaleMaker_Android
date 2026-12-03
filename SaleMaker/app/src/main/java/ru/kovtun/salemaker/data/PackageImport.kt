@@ -46,6 +46,8 @@ object PackageImport {
         val templateHeaders: List<List<String>> = emptyList(),
         val hasChecklists: Boolean = false,
         val templates: List<Store.ModelTemplate> = emptyList(),
+        /** Имена файлов фотографий шаблонов внутри ZIP (`template_foto/...`). */
+        val photoFiles: List<String> = emptyList(),
         val refColumns: List<String> = emptyList(),
         val referenceRows: Int = 0,
         val priceRows: List<Store.PriceRow> = emptyList(),
@@ -272,14 +274,16 @@ object PackageImport {
         val kitId = active?.id ?: UUID.randomUUID().toString()
         val kitDir = File(context.filesDir, "kits/$kitId").apply { mkdirs() }
         File(kitDir, "config.yaml").writeText(info.configText, Charsets.UTF_8)
-        runCatching {
+        // шаблон реестра и фотографии шаблонов — из того же ZIP
+        val templates = runCatching {
             ZipFile(info.copy).use { zip ->
                 val entry = zip.entries().asSequence().firstOrNull { it.name == "template.xlsx" }
                 if (entry != null) zip.getInputStream(entry).use { input ->
                     File(kitDir, KitImporter.TEMPLATE_SRC).outputStream().use { input.copyTo(it) }
                 }
+                attachTemplatePhotos(zip, info.photoFiles, kitDir, info.templates)
             }
-        }
+        }.getOrDefault(info.templates)
 
         // справочник: заменяем только если на устройстве его нет (строк нет)
         val existingRows = active?.let { store.referenceCount(it.id) } ?: 0
@@ -302,7 +306,7 @@ object PackageImport {
                 )
                 if (!keepReference) store.clearReference(kitId)
                 store.insertPrices(db, kitId, info.priceRows)
-                if (info.templates.isNotEmpty()) store.insertModelTemplates(db, kitId, info.templates)
+                if (templates.isNotEmpty()) store.insertModelTemplates(db, kitId, templates)
             } else {
                 store.putKit(
                     db = db,
@@ -321,7 +325,7 @@ object PackageImport {
                     ),
                 )
                 store.insertPrices(db, kitId, info.priceRows)
-                if (info.templates.isNotEmpty()) store.insertModelTemplates(db, kitId, info.templates)
+                if (templates.isNotEmpty()) store.insertModelTemplates(db, kitId, templates)
             }
         }
         return Report(
@@ -330,7 +334,7 @@ object PackageImport {
             kitId = kitId,
             configReplaced = true,
             templateRows = info.templateHeaders.size,
-            templates = info.templates.size,
+            templates = templates.size,
             referenceAction = referenceAction,
             referenceRows = if (keepReference) existingRows else 0,
             priceRows = info.priceRows.size,
@@ -580,4 +584,60 @@ object PackageImport {
 
     private fun ext(name: String): String =
         name.substringAfterLast('.', "zip").lowercase().let { if (it == "xlsx" || it == "csv") it else "zip" }
+    /** Номер слота из имени файла `template_foto/<тип>_<модель>_<слот>.jpg`. */
+    internal fun photoSlot(fileName: String, type: String, model: String): Int? {
+        val base = fileName.substringAfterLast('/').substringBeforeLast('.').trim()
+        if (base.isEmpty()) return null
+        val cut = base.lastIndexOf('_')
+        if (cut <= 0) return null
+        val slot = base.substring(cut + 1).toIntOrNull() ?: return null
+        if (slot < 1) return null
+        val prefix = base.substring(0, cut)
+        val want = normName(type) + normName(model)
+        if (want.isEmpty()) return null
+        val got = normName(prefix)
+        // имя могло быть урезано — принимаем совпадение по началу
+        return when {
+            got == want -> slot
+            got.endsWith(normName(model)) && normName(model).isNotEmpty() -> slot
+            want.startsWith(got) && got.length >= 6 -> slot
+            else -> null
+        }
+    }
+
+    /** Нормализация для сравнения имён: только буквы/цифры в нижнем регистре. */
+    private fun normName(value: String): String =
+        buildString { value.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
+
+    /** Переносит фото шаблонов из `template_foto/` в каталог комплекта и привязывает к слотам. */
+    private fun attachTemplatePhotos(
+        zip: ZipFile,
+        entries: List<String>,
+        kitDir: File,
+        templates: List<Store.ModelTemplate>,
+    ): List<Store.ModelTemplate> {
+        if (templates.isEmpty() || entries.isEmpty()) return templates
+        val photoDir = File(kitDir, "model_photos").apply { mkdirs() }
+        val byModel = LinkedHashMap<String, MutableList<Store.TemplatePhoto>>()
+        entries.forEach { name ->
+            val lower = name.lowercase()
+            if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png"))) return@forEach
+            val template = templates.firstOrNull { photoSlot(name, it.type, it.model) != null } ?: return@forEach
+            val slot = photoSlot(name, template.type, template.model) ?: return@forEach
+            val entry = zip.getEntry(name) ?: return@forEach
+            val target = File(photoDir, "ref_${template.model.hashCode()}_$slot.jpg")
+            runCatching {
+                zip.getInputStream(entry).use { input ->
+                    target.outputStream().use { input.copyTo(it) }
+                }
+            }
+            if (target.exists() && target.length() > 0) {
+                byModel.getOrPut(template.model) { ArrayList() }
+                    .add(Store.TemplatePhoto(slot, target.absolutePath))
+            }
+        }
+        if (byModel.isEmpty()) return templates
+        return templates.map { t -> byModel[t.model]?.let { t.copy(photos = it.toList()) } ?: t }
+    }
+
 }

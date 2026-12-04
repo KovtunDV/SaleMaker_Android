@@ -1353,6 +1353,7 @@ private fun ExternalScannerPanel(
     onMode: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var text by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf("Ожидание значения от внешнего сканера") }
     // клавиатура открыта вручную (двойной тап) — автоприём по паузе не срабатывает
@@ -1360,6 +1361,8 @@ private fun ExternalScannerPanel(
     val focus = remember { FocusRequester() }
     // список всех принятых значений (без дедупликации), переживает пересоздание экрана
     var scanned by remember { mutableStateOf(ScanLog.all()) }
+    // локальная копия сохранённой истории: после «Очистить историю» список «Ранее принято» пуст
+    var localHistory by remember { mutableStateOf(history) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -1431,7 +1434,7 @@ private fun ExternalScannerPanel(
         ModeSelector(mode = MODE_EXTERNAL, onMode = onMode, modifier = Modifier.fillMaxWidth())
 
         // все принятые значения: старые сверху, свежие внизу; дубли — красным
-        val shown = if (scanned.isNotEmpty()) scanned else history.reversed()
+        val shown = if (scanned.isNotEmpty()) scanned else localHistory.reversed()
         val counts = shown.groupingBy { it.value }.eachCount()
         if (shown.isEmpty()) {
             Text("Ранее введённых значений нет", color = Color(0xFF6F8598), fontSize = 11.sp)
@@ -1450,6 +1453,8 @@ private fun ExternalScannerPanel(
                 TextButton(
                     onClick = {
                         ScanLog.clear()
+                        clearHistory(context)
+                        localHistory = emptyList()
                         scanned = emptyList()
                         hint = "История ввода очищена"
                     },

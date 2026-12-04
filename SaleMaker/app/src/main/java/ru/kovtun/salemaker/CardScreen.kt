@@ -433,7 +433,11 @@ fun CardScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Тип оборудования", fontSize = 13.sp, color = Color(0xFF8FA6C4), modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = { showTypePicker = true }) {
-                    Text(rec.type.ifBlank { "Выбрать" }, fontSize = 13.sp)
+                    Text(
+                        rec.type.ifBlank { "Выбрать" }, fontSize = 13.sp,
+                        // пустой тип подсвечивается жёлтым, как остальные незаполненные значения
+                        color = if (rec.type.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
+                    )
                 }
             }
 
@@ -469,7 +473,14 @@ fun CardScreen(
                     Text("Вендор → модель → состояние (обязательно)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
-                            onClick = { picker = "vendor" },
+                            onClick = {
+                                // модель и вендор выбираются только после типа оборудования
+                                if (rec.type.isBlank()) {
+                                    errors = listOf("Сначала выберите тип оборудования")
+                                } else {
+                                    picker = "vendor"
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(

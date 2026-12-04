@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
+import ru.kovtun.salemaker.data.CheckList
 import ru.kovtun.salemaker.data.Completeness
+import ru.kovtun.salemaker.data.DataTables
 import ru.kovtun.salemaker.data.KitInfo
 import ru.kovtun.salemaker.data.Record
 import ru.kovtun.salemaker.data.PackageBuilder
@@ -177,6 +179,54 @@ fun ArchiveScreen(store: Store, onBack: () -> Unit, onOpenCard: (String) -> Unit
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+            }
+
+            // дополнительно: сохранённые файлы «Сбора данных» и «Чекования»
+            val dataFiles = remember { DataTables.list(context) }
+            if (dataFiles.isNotEmpty()) {
+                Text("Сбор данных", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    "Сохранённые таблицы и загруженные списки (${dataFiles.size})",
+                    fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                )
+                dataFiles.take(5).forEach { e ->
+                    val df = SimpleDateFormat("dd.MM HH:mm", Locale("ru"))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.name, fontSize = 12.sp, maxLines = 1)
+                            Text(
+                                "${if (e.kind == DataTables.KIND_LIST) "список" else "таблица"} · " +
+                                    "${e.rows} строк · ${df.format(Date(e.updatedAt))}",
+                                fontSize = 10.sp, color = Color(0xFF8FA6C4)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            val sessions = remember { CheckList.sessions(context) }
+            if (sessions.isNotEmpty()) {
+                Text("Чекование", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    "Сохранённые сессии сверки (${sessions.size})",
+                    fontSize = 11.sp, color = Color(0xFF8FA6C4)
+                )
+                sessions.take(5).forEach { s ->
+                    val df = SimpleDateFormat("dd.MM HH:mm", Locale("ru"))
+                    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Text(s.name.ifBlank { "Без названия" }, fontSize = 12.sp, maxLines = 1)
+                        Text(
+                            "отмечено ${s.marked} из ${s.total} · ${df.format(Date(s.updatedAt))}",
+                            fontSize = 10.sp, color = Color(0xFF8FA6C4)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {

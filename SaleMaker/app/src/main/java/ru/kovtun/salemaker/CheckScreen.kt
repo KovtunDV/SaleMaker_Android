@@ -62,6 +62,7 @@ import ru.kovtun.salemaker.data.CheckResult
 import ru.kovtun.salemaker.data.CheckRow
 import ru.kovtun.salemaker.data.CheckRules
 import ru.kovtun.salemaker.data.CheckSort
+import ru.kovtun.salemaker.data.DataList
 import ru.kovtun.salemaker.data.DataLists
 import ru.kovtun.salemaker.data.DataTables
 import ru.kovtun.salemaker.data.Util
@@ -696,7 +697,9 @@ private fun MatchListDialog(
     onError: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val sources = remember { DataTables.list(context) }
+    // список можно выбрать из сохранённых таблиц либо загрузить из произвольного файла
+    var sources by remember { mutableStateOf(DataTables.list(context)) }
+    var fileError by remember { mutableStateOf<String?>(null) }
     var sourceId by remember { mutableStateOf(sources.firstOrNull()?.id.orEmpty()) }
     var sourceTable by remember { mutableStateOf(sources.firstOrNull()?.let { CheckLoader.sourceTable(context, it) }) }
     var valueCol by remember { mutableStateOf(0) }
@@ -708,6 +711,50 @@ private fun MatchListDialog(
         val entry = sources.firstOrNull { it.id == id }
         sourceTable = entry?.let { CheckLoader.sourceTable(context, it) }
         valueCol = 0
+    }
+
+    fun reload(id: String) {
+        sources = DataTables.list(context)
+        select(id)
+    }
+
+    // загрузка произвольного списка из файла (.xlsx/.csv) прямо в сверку
+    val listPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        fileError = null
+        val name = CheckLoader.displayName(context, uri)
+        val copy = java.io.File(context.cacheDir, "check-${System.currentTimeMillis()}-$name")
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                copy.outputStream().use { input.copyTo(it) }
+            }
+        }
+        val parsed = runCatching { ru.kovtun.salemaker.data.PackageImport.readAnyTable(copy, name) }.getOrElse {
+            fileError = it.message ?: "Не удалось разобрать файл"
+            copy.delete()
+            return@rememberLauncherForActivityResult
+        }
+        val (columns, rows) = parsed
+        copy.delete()
+        if (columns.isEmpty() || rows.isEmpty()) {
+            fileError = "В файле нет данных"
+            return@rememberLauncherForActivityResult
+        }
+        val saved = DataLists.save(
+            context,
+            DataList(
+                id = DataList.newId(),
+                name = name.substringBeforeLast('.').ifBlank { "Список" },
+                columns = columns,
+                rows = rows,
+                sourceFile = name,
+                kitId = "check-import",
+                importedAt = System.currentTimeMillis(),
+            ),
+        )
+        reload(saved.id)
     }
 
     AlertDialog(
@@ -734,6 +781,12 @@ private fun MatchListDialog(
                         )
                     }
                 }
+
+                OutlinedButton(
+                    onClick = { listPicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Загрузить список из файла…", fontSize = 11.sp) }
+                fileError?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
 
                 val table = sourceTable
                 if (table != null && table.columns.isNotEmpty()) {

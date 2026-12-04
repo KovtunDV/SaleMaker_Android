@@ -1002,6 +1002,7 @@ private object ScanLog {
         while (items.size > 200) items.removeAt(0)
     }
     @Synchronized fun all(): List<ScanItem> = items.toList()
+    @Synchronized fun clear() { items.clear() }
 }
 
 private data class ScanItem(val value: String, val format: String, val ts: Long) {
@@ -1436,11 +1437,25 @@ private fun ExternalScannerPanel(
             Text("Ранее введённых значений нет", color = Color(0xFF6F8598), fontSize = 11.sp)
             Spacer(Modifier.weight(1f))
         } else {
-            Text(
-                if (scanned.isNotEmpty()) "Отсканировано (все значения, дубли — красным):"
-                else "Ранее принято:",
-                color = Color(0xFF6F8598), fontSize = 10.sp
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (scanned.isNotEmpty()) "Отсканировано (все значения, дубли — красным):"
+                    else "Ранее принято:",
+                    color = Color(0xFF6F8598), fontSize = 10.sp
+                )
+                TextButton(
+                    onClick = {
+                        ScanLog.clear()
+                        scanned = emptyList()
+                        hint = "История ввода очищена"
+                    },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) { Text("Очистить историю", fontSize = 10.sp, color = Color(0xFFFF8A95)) }
+            }
             LaunchedEffect(shown.size) {
                 if (shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
             }
@@ -1451,7 +1466,18 @@ private fun ExternalScannerPanel(
             ) {
                 items(shown) { item ->
                     val duplicate = (counts[item.value] ?: 0) > 1
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            // двойной тап по строке переносит значение в поле ввода
+                            .tapToKeyboard(enabled = true) {
+                                text = item.value
+                                manualInput = false
+                                hint = "Из истории: ${item.value}"
+                            }
+                            .padding(vertical = 1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             item.value,
                             color = if (duplicate) Color(0xFFFF6B6B) else Color(0xFF9FD8C0),
@@ -1500,7 +1526,7 @@ private fun ExternalScannerPanel(
                 }
                 // двойной тап по полю — показать экранную клавиатуру (ручной ввод)
                 // одиночный тап по полю клавиатуру НЕ открывает; только двойной тап
-                .doubleTapOnlyKeyboard {
+                .tapToKeyboard(enabled = !manualInput) {
                     manualInput = true
                     keyboard?.show()
                 }
@@ -1554,29 +1580,29 @@ private fun ModeSelector(mode: String, onMode: (String) -> Unit, modifier: Modif
     }
 }
 
-/**
- * Одиночный тап по полю поглощается (системная клавиатура не открывается),
- * двойной тап вызывает [onDoubleTap] — там показываем клавиатуру для ручного ввода.
- */
-private fun Modifier.doubleTapOnlyKeyboard(onDoubleTap: () -> Unit): Modifier = this.pointerInput(Unit) {
+/** Тап по полю: пока клавиатура скрыта — поглощаем (системная клавиатура не всплывает),
+ *  двойной тап открывает клавиатуру; дальше тапы проходят в поле (можно ставить курсор). */
+private fun Modifier.tapToKeyboard(enabled: Boolean, onDoubleTap: () -> Unit): Modifier = this.pointerInput(enabled) {
     awaitPointerEventScope {
         var lastPress = 0L
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
-            when (event.type) {
-                PointerEventType.Press -> {
-                    event.changes.forEach { it.consume() }
-                    val now = System.currentTimeMillis()
-                    if (now - lastPress in 1..400) {
-                        lastPress = 0L
-                        onDoubleTap()
-                    } else {
-                        lastPress = now
-                    }
+            if (event.type == PointerEventType.Press) {
+                if (enabled) event.changes.forEach { it.consume() }
+                val now = System.currentTimeMillis()
+                if (now - lastPress in 1..400) {
+                    lastPress = 0L
+                    onDoubleTap()
+                } else {
+                    lastPress = now
                 }
-                PointerEventType.Release -> event.changes.forEach { it.consume() }
-                else -> Unit
             }
         }
     }
 }
+
+
+/**
+ * Одиночный тап по полю поглощается (системная клавиатура не открывается),
+ * двойной тап вызывает [onDoubleTap] — там показываем клавиатуру для ручного ввода.
+ */

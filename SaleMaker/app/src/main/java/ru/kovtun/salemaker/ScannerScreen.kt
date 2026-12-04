@@ -1477,7 +1477,8 @@ private fun ExternalScannerPanel(
                             // двойной тап по строке переносит значение в поле ввода
                             .tapToKeyboard(enabled = true) {
                                 text = item.value
-                                manualInput = false
+                                // значение из истории остаётся в поле: «Авто Enter» не срабатывает
+                                manualInput = true
                                 hint = "Из истории: ${item.value}"
                             }
                             .padding(vertical = 1.dp),

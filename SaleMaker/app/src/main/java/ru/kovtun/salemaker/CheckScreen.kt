@@ -100,6 +100,15 @@ fun CheckScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     var showLoad by remember { mutableStateOf(false) }
+    var showUnsavedNew by remember { mutableStateOf(false) }
+    // перед новым списком проверяем несохранённые отметки текущего
+    fun openNewList() {
+        val savedMarked = CheckList.sessions(context).firstOrNull { it.id == CheckList.sessionId }?.marked
+        val dirty = CheckList.isLoaded() && CheckList.markedCount > 0 &&
+            CheckList.markedCount != (savedMarked ?: -1)
+        if (dirty) showUnsavedNew = true else showLoad = true
+    }
+
     var showSettings by remember { mutableStateOf(false) }
     var showOpen by remember { mutableStateOf(false) }
     var showSave by remember { mutableStateOf(false) }
@@ -231,8 +240,8 @@ fun CheckScreen(
                         Modifier.fillMaxWidth().padding(top = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Button(onClick = { showLoad = true }, modifier = Modifier.weight(1f)) {
-                            Text("Загрузить список")
+                        Button(onClick = { openNewList() }, modifier = Modifier.weight(1f)) {
+                            Text("Новый список")
                         }
                         OutlinedButton(onClick = { showOpen = true }, modifier = Modifier.weight(1f)) {
                             Text("Открыть")
@@ -278,7 +287,7 @@ fun CheckScreen(
                 OutlinedButton(onClick = onScan, modifier = Modifier.weight(1f)) {
                     Text("Сканер", fontSize = 12.sp)
                 }
-                OutlinedButton(onClick = { showLoad = true }) { Text("Загрузить", fontSize = 12.sp) }
+                OutlinedButton(onClick = { openNewList() }) { Text("Новый", fontSize = 12.sp) }
                 OutlinedButton(onClick = { showOpen = true }) { Text("Открыть", fontSize = 12.sp) }
             }
 
@@ -380,6 +389,36 @@ fun CheckScreen(
                 }
             }
         }
+    }
+
+
+    if (showUnsavedNew) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedNew = false },
+            title = { Text("Есть несохранённые данные", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "В текущем списке отмечено ${CheckList.markedCount} из ${CheckList.total} — изменения не сохранены.",
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CheckList.save(context)
+                    showUnsavedNew = false
+                    showLoad = true
+                }) { Text("Сохранить и открыть") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showUnsavedNew = false
+                        showLoad = true
+                    }) { Text("Без сохранения") }
+                    TextButton(onClick = { showUnsavedNew = false }) { Text("Отмена") }
+                }
+            }
+        )
     }
 
     if (showLoad) {
@@ -891,6 +930,8 @@ private fun LoadDialog(
     var uri by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
     var sheet by remember { mutableStateOf("") }
+    // название нового списка чекования (по умолчанию — имя выбранного списка/файла)
+    var nameInput by remember { mutableStateOf("") }
     var sheets by remember { mutableStateOf<List<String>>(emptyList()) }
     var headerRow by remember { mutableStateOf("1") }
     var fromCol by remember { mutableStateOf("") }
@@ -923,10 +964,11 @@ private fun LoadDialog(
             onError("Не удалось загрузить данные: проверьте файл, лист, строку заголовков и колонки")
             return
         }
-        val title = when {
+        val defaultTitle = when {
             source == "list" -> saved.firstOrNull { it.id == listId }?.name.orEmpty().ifBlank { "Список" }
-            else -> fileName.substringBeforeLast('.')
+            else -> fileName.substringBeforeLast('.').ifBlank { "Чекование" }
         }
+        val title = nameInput.trim().ifBlank { defaultTitle }
         onLoaded(table, title, if (source == "list") "список АПК" else fileName)
     }
 
@@ -1023,6 +1065,23 @@ private fun LoadDialog(
                 Text(
                     "Пустые поля колонок — загрузить все колонки. Пропущенные строки пропускаются.",
                     fontSize = 10.sp, color = CHECK_MUTED
+                )
+                Spacer(Modifier.height(6.dp))
+                // название нового списка чекования
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Название списка чекования", fontSize = 11.sp) },
+                    placeholder = {
+                        Text(
+                            if (source == "list")
+                                saved.firstOrNull { it.id == listId }?.name.orEmpty().ifBlank { "Список" }
+                            else fileName.substringBeforeLast('.').ifBlank { "Чекование" },
+                            fontSize = 11.sp
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         },

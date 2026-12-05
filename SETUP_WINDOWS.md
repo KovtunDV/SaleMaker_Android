@@ -77,8 +77,8 @@ cd SaleMaker
 | `apksigner verify` | OK; v1 = false, **v2 = true, v3 = true** |
 | Сертификат | `CN=Webhook Buttons`, SHA-256 `34:95:CC:21:…:70:82` — совпадает с документом |
 | `aapt2 dump badging` | `ru.kovtun.salemaker`, minSdk 26, targetSdk 35 — совпадает с `apk\SaleMakerAPK-1.21.0-arm64.apk`, собранным на старом ПК (проверялось на 1.21.0: versionCode 43, versionName 1.21.0) |
-| Артефакт (актуальный) | `SaleMakerAPK-1.42.0.apk`, 56,73 МБ, versionCode 92, arm64-v8a + armeabi-v7a, SHA-256 `B6D96AAC24AA08C2679522F2F5DE13188920B77B562C56CE7A02B959C22D3411` |
-| Сборка под эмулятор | `SaleMakerAPK-1.42.0-x86_64-emulator.apk`, 43,05 МБ, native-code `x86_64`, SHA-256 `328B6F0F6C17120CDE250DA8D728B08A6FAD60E48995BF7F4E1B91EBEF7856EA` |
+| Артефакт (актуальный) | `SaleMakerAPK-1.43.0.apk`, 56,73 МБ, versionCode 93, arm64-v8a + armeabi-v7a, SHA-256 `D509DE997B06096E8D541C41A34BDD52190608306B8D4855E7E1776B7597086D` |
+| Сборка под эмулятор | `SaleMakerAPK-1.43.0-x86_64-emulator.apk`, 43,05 МБ, native-code `x86_64`, SHA-256 `86FA0DE1563856B85ACA5238BBD01629ABF6C1207277711C5ED49941D6027BEF` |
 | JVM-тесты (таблица, конфиг, поиск, полнота, автостолбцы, приёмка пакета) | `gradlew testDebugUnitTest` — 176 тестов, 0 падений |
 
 Вывод: перенос корректен, исходники компилируются, ключ подписи рабочий, артефакт эквивалентен

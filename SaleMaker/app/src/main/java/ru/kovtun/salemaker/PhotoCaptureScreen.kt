@@ -107,12 +107,14 @@ fun PhotoCaptureScreen(
         onDispose { providerRef[0]?.unbindAll() }
     }
 
-    fun applyZoom(value: Float) {
+    fun applyZoom(value: Float, remember: Boolean = true) {
         val cam = camera ?: return
         val z = value.coerceIn(minZoom, maxZoom)
         cam.cameraControl.setZoomRatio(z)
         zoomRatio = z
         zoomRef.set(z)
+        // зум запоминается и применяется в следующих сеансах съёмки
+        if (remember) ru.kovtun.salemaker.data.Util.saveSetting(context, "photo_zoom", z.toString())
     }
 
     /** Снимок с экрана (запасной путь): берёт кадр из превью, без ImageCapture. */
@@ -239,8 +241,12 @@ fun PhotoCaptureScreen(
             }
         }
         torch = false
-        zoomRatio = 1f
-        zoomRef.set(1f)
+        // возвращаем зум последней съёмки
+        val savedZoom = (ru.kovtun.salemaker.data.Util.settings(context)["photo_zoom"] ?: "1")
+            .toFloatOrNull()?.coerceIn(1f, 8f) ?: 1f
+        zoomRatio = savedZoom
+        zoomRef.set(savedZoom)
+        runCatching { camera?.cameraControl?.setZoomRatio(savedZoom) }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

@@ -492,8 +492,14 @@ fun CardScreen(
                             onClick = { picker = "model" },
                             modifier = Modifier.weight(1f)
                         ) {
+                            val modelHint = when {
+                                modelValue.isNotBlank() -> modelValue
+                                rec.type.isBlank() && vendorValue.isBlank() -> "Мои шаблоны — выбрать"
+                                rec.type.isNotBlank() && vendorValue.isBlank() -> "Шаблоны — выбрать"
+                                else -> "Модель"
+                            }
                             Text(
-                                modelValue.ifBlank { "Модель" }, fontSize = 11.sp,
+                                modelHint, fontSize = 10.sp, maxLines = 1,
                                 color = if (modelValue.isBlank()) Color(0xFFFFB86B) else Color.Unspecified
                             )
                         }

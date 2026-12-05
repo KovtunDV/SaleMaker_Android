@@ -207,14 +207,15 @@ fun PhotoCaptureScreen(
     LaunchedEffect(camera) {
         val cam = camera ?: return@LaunchedEffect
         var applied = false
+        // сохранённый зум: может быть меньше 1×
+        val want = (ru.kovtun.salemaker.data.Util.settings(context)["photo_zoom"] ?: "1")
+            .toFloatOrNull() ?: 1f
         cam.cameraInfo.zoomState.observe(lifecycleOwner) { state ->
             minZoom = state.minZoomRatio
             maxZoom = state.maxZoomRatio
-            // сохранённый зум применяем, когда камера сообщила границы зума
-            if (!applied) {
+            // применяем, когда камера сообщила подходящие границы
+            if (!applied && want >= state.minZoomRatio && want <= state.maxZoomRatio) {
                 applied = true
-                val want = (ru.kovtun.salemaker.data.Util.settings(context)["photo_zoom"] ?: "1")
-                    .toFloatOrNull()?.coerceIn(minZoom, maxZoom) ?: 1f
                 zoomRatio = want
                 zoomRef.set(want)
                 runCatching { cam.cameraControl.setZoomRatio(want) }
@@ -251,14 +252,8 @@ fun PhotoCaptureScreen(
             }
         }
         torch = false
-        // возвращаем зум последней съёмки
-        val savedZoom = (ru.kovtun.salemaker.data.Util.settings(context)["photo_zoom"] ?: "1")
-            .toFloatOrNull()?.coerceIn(1f, 8f) ?: 1f
-        zoomRatio = savedZoom
-        zoomRef.set(savedZoom)
-        runCatching { camera?.cameraControl?.setZoomRatio(savedZoom) }
+        // зум применит наблюдатель zoomState, когда камера сообщит границы
     }
-
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx ->

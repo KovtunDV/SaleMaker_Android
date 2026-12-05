@@ -375,11 +375,6 @@ fun CardScreen(
             return
         }
         // сохраняем как есть, проверка заполненности — уже после сохранения
-        // если наименование не заполнено — берём из справочника («Наименование в РИТА»)
-        if (rec.name.isBlank() && rec.serial.isNotBlank() && regId.isNotBlank()) {
-            val refName = store.findReference(regId, rec.serial, true).firstOrNull()?.name.orEmpty()
-            if (refName.isNotBlank()) rec = rec.copy(name = refName)
-        }
         rec = rec.copy(updatedAt = System.currentTimeMillis())
         store.saveRecord(rec)
         store.log("record", "Сохранена запись ${rec.serial}")

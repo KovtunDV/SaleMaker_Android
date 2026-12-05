@@ -58,10 +58,17 @@ class PackageBuilder(private val context: Context, private val store: Store) {
                 if (idx >= 0 && idx < columnCount) row[idx] = value
             }
 
+            // «Наименование в SAP»: если справочник даёт значение SAP-колонки — берём её
+            // (даже пустую, как задано в column_mapping конфига); иначе — введённое в карточке.
+            val refRow = store.findReference(kit.id, rec.serial, true).firstOrNull()
+            val sapMapped = config.columnMapping.any {
+                it.refName.equals("Наименование в SAP", ignoreCase = true)
+            }
+            val sapValue = if (refRow != null && sapMapped) refRow.nameSap else rec.name
             put("Номер по п/п", rec.pp)
             put("Тип оборудования", rec.type)
             put("Серийный номер", rec.serial)
-            put("Наименование в SAP", rec.name)
+            put("Наименование в SAP", sapValue)
             put("Инв.номер", rec.inv)
 
             // постоянные данные (semantic) — по именам колонок шаблона

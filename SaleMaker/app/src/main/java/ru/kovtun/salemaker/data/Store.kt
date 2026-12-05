@@ -14,6 +14,8 @@ data class RefRow(
     val serial: String,
     val type: String,
     val name: String,
+    /** Наименование в SAP из справочника — уходит в выходной реестр. */
+    val nameSap: String = "",
     val inv: String,
     val cost: String,
     val date: String,
@@ -90,7 +92,7 @@ data class KitMeta(
 )
 
 /** Локальное хранилище: комплект, справочник, реестры, записи, фото, журнал. */
-class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 3) {
+class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -101,7 +103,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         )
         db.execSQL(
             """CREATE TABLE ref(rowid INTEGER PRIMARY KEY AUTOINCREMENT, kit TEXT, pp TEXT, pp_norm TEXT,
-               serial TEXT, serial_norm TEXT, type TEXT, name TEXT, inv TEXT, cost TEXT, date TEXT,
+               serial TEXT, serial_norm TEXT, type TEXT, name TEXT, name_sap TEXT, inv TEXT, cost TEXT, date TEXT,
                place TEXT, os TEXT, act TEXT)"""
         )
         db.execSQL("CREATE INDEX idx_ref_serial ON ref(kit, serial_norm)")
@@ -146,6 +148,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 4) {
+            // наименование в SAP — отдельно от «Наименования в РИТА»: РИТА видно в карточке,
+            // в выходной реестр уходит только значение колонки SAP из справочника
+            runCatching { db.execSQL("ALTER TABLE ref ADD COLUMN name_sap TEXT") }
+        }
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE records ADD COLUMN condition_text TEXT") }
             runCatching { db.execSQL("ALTER TABLE records ADD COLUMN price_text TEXT") }
@@ -282,6 +289,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
                     put("serial_norm", r.serial.trim().uppercase())
                     put("type", r.type)
                     put("name", r.name)
+                    put("name_sap", r.nameSap)
                     put("inv", r.inv)
                     put("cost", r.cost)
                     put("date", r.date)
@@ -410,7 +418,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
     private fun refRows(kit: String, where: String, arg: String): List<RefRow> {
         val out = ArrayList<RefRow>()
         readableDatabase.rawQuery(
-            "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref " +
+            "SELECT pp, serial, type, name, inv, cost, date, place, os, act, name_sap FROM ref " +
                 "WHERE kit = ? AND $where LIMIT 50",
             arrayOf(kit, arg)
         ).use { c ->
@@ -419,6 +427,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
                     RefRow(
                         pp = c.getString(0) ?: "", serial = c.getString(1) ?: "",
                         type = c.getString(2) ?: "", name = c.getString(3) ?: "",
+                        nameSap = c.getString(10) ?: "",
                         inv = c.getString(4) ?: "", cost = c.getString(5) ?: "",
                         date = c.getString(6) ?: "", place = c.getString(7) ?: "",
                         os = c.getString(8) ?: "", act = c.getString(9) ?: "",
@@ -452,8 +461,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
         val expr = if (column.endsWith("_norm")) column else "UPPER($column)"
         val out = ArrayList<RefRow>()
         for (sql in listOf(
-            "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref WHERE kit = ? AND $expr = ? LIMIT 50",
-            "SELECT pp, serial, type, name, inv, cost, date, place, os, act FROM ref WHERE kit = ? AND $expr LIKE ? LIMIT 50"
+            "SELECT pp, serial, type, name, inv, cost, date, place, os, act, name_sap FROM ref WHERE kit = ? AND $expr = ? LIMIT 50",
+            "SELECT pp, serial, type, name, inv, cost, date, place, os, act, name_sap FROM ref WHERE kit = ? AND $expr LIKE ? LIMIT 50"
         )) {
             readableDatabase.rawQuery(sql, arrayOf(kit, if (sql.contains("LIKE")) "%$norm%" else norm)).use { c ->
                 while (c.moveToNext()) {
@@ -461,6 +470,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "salemaker.db", null, 
                         RefRow(
                             pp = c.getString(0) ?: "", serial = c.getString(1) ?: "",
                             type = c.getString(2) ?: "", name = c.getString(3) ?: "",
+                        nameSap = c.getString(10) ?: "",
                             inv = c.getString(4) ?: "", cost = c.getString(5) ?: "",
                             date = c.getString(6) ?: "", place = c.getString(7) ?: "",
                             os = c.getString(8) ?: "", act = c.getString(9) ?: "",

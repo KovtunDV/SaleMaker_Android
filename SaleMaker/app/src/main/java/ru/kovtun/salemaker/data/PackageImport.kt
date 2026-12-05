@@ -507,6 +507,8 @@ object PackageImport {
                     "найдено: ${header.joinToString(", ").ifBlank { "—" }}"
             )
         }
+        // «Наименование в SAP» — отдельная колонка, если она есть в книге
+        val sapIdx = header.indexOfFirst { it.trim().equals("Наименование в SAP", ignoreCase = true) }
         val out = ArrayList<RefRow>()
         rows.drop(1).forEach { row ->
             val values = List(need.size) { i -> row.getOrElse(i) { "" } }
@@ -518,6 +520,7 @@ object PackageImport {
                     serial = values[2],
                     inv = values[3],
                     name = values[4],
+                    nameSap = if (sapIdx >= 0) row.getOrElse(sapIdx) { "" } else "",
                     os = values[5],
                     cost = "",
                     date = "",

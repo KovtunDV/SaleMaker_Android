@@ -69,6 +69,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,6 +133,8 @@ fun ScannerScreen(
     onCancel: () -> Unit,
     /** Подпись кнопки «в работу»: в «Сборе данных» значение уходит в активную ячейку. */
     workLabel: String = "В РАБОТУ",
+    /** Подсказка: раздел и имя поля, куда уйдёт значение после сканирования. */
+    targetHint: String = "",
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -415,6 +418,7 @@ fun ScannerScreen(
     if (external) {
         ExternalScannerPanel(
             history = history,
+            targetHint = targetHint,
             autoEnter = autoEnter,
             onAutoEnter = { on ->
                 autoEnter = on
@@ -800,6 +804,18 @@ fun ScannerScreen(
                 }
             }
 
+            // подсказка: раздел и поле, куда уйдёт значение (над нижними кнопками)
+            if (targetHint.isNotBlank() && result == null) {
+                Text(
+                    targetHint,
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0x99000000), RoundedCornerShape(6.dp))
+                        .padding(6.dp),
+                    color = Color(0xFFDDEEFF), fontSize = 11.sp,
+                    textAlign = TextAlign.End, maxLines = 1
+                )
+            }
             if (result == null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1348,6 +1364,7 @@ private fun uprightRegion(
 private fun ExternalScannerPanel(
     history: List<ScanItem>,
     autoEnter: Boolean,
+    targetHint: String = "",
     onAutoEnter: (Boolean) -> Unit,
     onValue: (String) -> Unit,
     onMode: (String) -> Unit,
@@ -1501,6 +1518,15 @@ private fun ExternalScannerPanel(
 
 
 
+        // подсказка: раздел и поле, куда уйдёт значение (прижата к правому краю)
+        if (targetHint.isNotBlank()) {
+            Text(
+                targetHint,
+                Modifier.fillMaxWidth(),
+                color = Color(0xFF9FB2C8), fontSize = 10.sp, maxLines = 1,
+                textAlign = TextAlign.End
+            )
+        }
         OutlinedTextField(
             value = text,
             onValueChange = { raw ->

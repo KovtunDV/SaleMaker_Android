@@ -344,6 +344,13 @@ fun SaleMakerApp() {
                 scanTarget is ScanTarget.Check || scanTarget is ScanTarget.CheckField -> "В ПОЛЕ"
                 else -> "В РАБОТУ"
             },
+            targetHint = when (val t = scanTarget) {
+                is ScanTarget.DataCell -> "Сбор данных · столбец «${DataDraft.colTitle(t.col)}»"
+                is ScanTarget.Check -> "Чекование · «Значение для сверки»"
+                is ScanTarget.CheckField -> "Чекование · поле сверки"
+                is ScanTarget.Card -> "Реестр · «Серийный номер»"
+                else -> "Реестр · «Серийный номер»"
+            },
             onCancel = {
                 screen = when (val t = scanTarget) {
                     is ScanTarget.Work -> Screen.Work

@@ -348,8 +348,11 @@ fun SaleMakerApp() {
                 is ScanTarget.DataCell -> "Сбор данных · столбец «${DataDraft.colTitle(t.col)}»"
                 is ScanTarget.Check -> "Чекование · «Значение для сверки»"
                 is ScanTarget.CheckField -> "Чекование · поле сверки"
-                is ScanTarget.Card -> "Реестр · «Серийный номер»"
-                else -> "Реестр · «Серийный номер»"
+                is ScanTarget.Card -> "Реестр · " + Util.activeSearchColumns(context)
+                    .joinToString(", ") { Util.searchColumnLabel(it) }
+                // Реестр: подсказка как в поле поиска — столбцы из настроек (до 3)
+                else -> "Реестр · " + Util.activeSearchColumns(context)
+                    .joinToString(", ") { Util.searchColumnLabel(it) }
             },
             onCancel = {
                 screen = when (val t = scanTarget) {

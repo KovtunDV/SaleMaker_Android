@@ -206,9 +206,19 @@ fun PhotoCaptureScreen(
 
     LaunchedEffect(camera) {
         val cam = camera ?: return@LaunchedEffect
+        var applied = false
         cam.cameraInfo.zoomState.observe(lifecycleOwner) { state ->
             minZoom = state.minZoomRatio
             maxZoom = state.maxZoomRatio
+            // сохранённый зум применяем, когда камера сообщила границы зума
+            if (!applied) {
+                applied = true
+                val want = (ru.kovtun.salemaker.data.Util.settings(context)["photo_zoom"] ?: "1")
+                    .toFloatOrNull()?.coerceIn(minZoom, maxZoom) ?: 1f
+                zoomRatio = want
+                zoomRef.set(want)
+                runCatching { cam.cameraControl.setZoomRatio(want) }
+            }
         }
     }
 

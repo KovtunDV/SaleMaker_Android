@@ -27,7 +27,7 @@ class PackageBuilder(private val context: Context, private val store: Store) {
         val config = kit.config
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
         val city = settings["city_ctx"]?.takeIf { it.isNotBlank() } ?: kit.city
-        val base = sanitize("Реестр_${city}_$stamp")
+        val base = packageBaseName(config, settings, city, stamp)
         val work = File(context.cacheDir, "pkg_$stamp").apply { mkdirs() }
         val photosDir = File(work, "photos").apply { mkdirs() }
 
@@ -190,6 +190,40 @@ class PackageBuilder(private val context: Context, private val store: Store) {
                 file.inputStream().use { it.copyTo(out) }
             }
         }
+    }
+
+    /**
+     * Имя пакета по правилам `config.yaml` → `package.name_columns`:
+     * элемент, совпадающий с названием (или ключом) поля настроек, заменяется его значением;
+     * иначе элемент переносится в имя буквально (например, `pdo_kv2`).
+     * В конец добавляется дата-время.
+     */
+    private fun packageBaseName(
+        config: ConfigParser.Config,
+        settings: Map<String, String>,
+        city: String,
+        stamp: String,
+    ): String {
+        val columns = config.packageCfg.nameColumns
+        if (columns.isEmpty()) return sanitize("Реестр_${city}_$stamp")
+        val semantics = config.semantics
+        val parts = ArrayList<String>()
+        columns.forEach { raw ->
+            val key = raw.trim()
+            if (key.isEmpty()) return@forEach
+            val sem = semantics.firstOrNull {
+                it.label.equals(key, ignoreCase = true) || it.key.equals(key, ignoreCase = true)
+            }
+            val value = when {
+                sem != null -> settings[sem.key].orEmpty().trim()
+                key.equals("Город", ignoreCase = true) -> city
+                key.contains("дата", ignoreCase = true) || key.contains("время", ignoreCase = true) -> stamp
+                else -> key          // произвольный префикс, например pdo_kv2
+            }
+            if (value.isNotEmpty()) parts.add(value)
+        }
+        val base = if (parts.isEmpty()) "Реестр_$city" else parts.joinToString("_")
+        return sanitize(base + "_" + stamp)
     }
 
     private fun sanitize(name: String): String =
